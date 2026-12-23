@@ -1,0 +1,222 @@
+namespace backwall.chamber_tests
+
+/// The middle cell of a layer (0 is nearest the player).
+const MID: u64 = 17
+
+fn put(mut s: backwall.sim.Sim, layer: u64, cell: u64, kind: u8, hp: u8) {
+    s.cells[layer * 35 + cell] = kind
+    s.hp[layer * 35 + cell] = hp
+}
+
+fn outbound() -> backwall.sim.Sim {
+    let s = backwall.rally_tests.empty_court()
+    s.balls[0].dir = 1.0
+    s
+}
+
+test "a ball breaks a plain brick, scores and comes back" {
+    let s = outbound()
+    put(mut s, 0, MID, 1, 1)
+    backwall.rally_tests.run(mut s, 60)
+    assert s.cells[MID] == 0
+    assert s.score == 10
+    assert s.balls[0].dir < 0.0
+}
+
+test "points are multiplied" {
+    let s = outbound()
+    s.mult = 4
+    put(mut s, 0, MID, 1, 1)
+    backwall.rally_tests.run(mut s, 60)
+    assert s.score == 40
+}
+
+test "a hard brick takes two ordinary hits" {
+    let s = outbound()
+    put(mut s, 0, MID, 2, 2)
+    backwall.rally_tests.run(mut s, 40)
+    assert s.cells[MID] == 2
+    assert s.hp[MID] == 1
+}
+
+test "a smashed ball ploughs through bricks" {
+    let s = outbound()
+    s.balls[0].hot = 2
+    put(mut s, 0, MID, 1, 1)
+    put(mut s, 1, MID, 1, 1)
+    put(mut s, 2, MID, 1, 1)
+    backwall.rally_tests.run(mut s, 70)
+    assert s.cells[MID] == 0
+    assert s.cells[35 + MID] == 0
+    assert s.cells[70 + MID] == 0
+    assert s.balls[0].dir < 0.0
+}
+
+test "steel turns a ball back unharmed" {
+    let s = outbound()
+    s.balls[0].hot = 2
+    put(mut s, 0, MID, 3, 1)
+    backwall.rally_tests.run(mut s, 40)
+    assert s.cells[MID] == 3
+    assert s.balls[0].dir < 0.0
+}
+
+test "a bomb clears its neighbours and sets off other bombs" {
+    let s = outbound()
+    put(mut s, 0, MID, 4, 1)
+    put(mut s, 0, MID + 1, 4, 1)
+    put(mut s, 0, MID + 2, 1, 1)
+    put(mut s, 1, MID - 1, 3, 1)
+    put(mut s, 0, MID - 3, 1, 1)
+    backwall.rally_tests.run(mut s, 90)
+    assert s.cells[MID] == 0
+    assert s.cells[MID + 1] == 0
+    assert s.cells[MID + 2] == 0
+    assert s.cells[35 + MID - 1] == 0
+    assert s.cells[MID - 3] == 1
+}
+
+test "hitting the core hurts it and a smash hurts it twice as much" {
+    let s = outbound()
+    s.core = backwall.sim.Core { hp: 5, max: 5 }
+    backwall.rally_tests.run(mut s, 110)
+    assert s.core.hp == 4
+    let t = outbound()
+    t.core = backwall.sim.Core { hp: 5, max: 5 }
+    t.balls[0].hot = 2
+    backwall.rally_tests.run(mut t, 90)
+    assert t.core.hp == 3
+}
+
+test "breaking the core drops you to the next floor with a perk" {
+    let s = outbound()
+    s.core = backwall.sim.Core { hp: 1, max: 5 }
+    backwall.rally_tests.run(mut s, 110)
+    assert s.phase == .Breach
+    assert s.lives == 3
+    backwall.rally_tests.run(mut s, 1200)
+    assert s.floor == 2
+    assert s.phase == .Serve || s.phase == .Rally
+    assert s.core.hp > 0
+    let taken: u32 = 0
+    for p in s.perks { taken += p }
+    assert taken == 1
+}
+
+/// Rides the drop with the paddle held on one side and returns the perk on that side's card.
+fn ride(side: f32) -> (u32, u32) {
+    let s = outbound()
+    s.core = backwall.sim.Core { hp: 1, max: 5 }
+    let offered: u32 = 99
+    for _ in 0..1300 {
+        s.step(backwall.sim.Input { pointing: true, px: 70.0 * side })
+        for p in s.pickups {
+            if p.on && p.gift == .PerkCard && p.x * side > 0.0 { offered = p.perk }
+        }
+        if s.phase == .Serve { break }
+    }
+    for n in 0..11 {
+        if s.perks[n] > 0 { return (offered, n.to_u32()) }
+    }
+    (offered, 98)
+}
+
+test "the side you steer to is the perk you get" {
+    let left = ride(-1.0)
+    let right = ride(1.0)
+    assert left.0 == left.1
+    assert right.0 == right.1
+    assert left.1 != right.1
+}
+
+test "shards on the way down score when the paddle meets them" {
+    let s = backwall.rally_tests.empty_court()
+    s.balls[0].on = false
+    s.enter(.Fall)
+    s.pickups[0] = backwall.sim.Pickup { on: true, gift: .Shard, x: 10.0, z: 60.0, speed: 600.0 }
+    s.pickups[1] = backwall.sim.Pickup { on: true, gift: .Shard, x: 140.0, z: 60.0, speed: 600.0 }
+    backwall.rally_tests.run(mut s, 30)
+    assert s.score == 25
+}
+
+fn with_bolt() -> backwall.sim.Sim {
+    let s = backwall.rally_tests.empty_court()
+    s.balls[0] = backwall.sim.Ball { on: true, x: 100.0, z: 500.0, dir: 1.0 }
+    s.bolts[0] = backwall.sim.Bolt { on: true, z: 60.0, vz: -240.0 }
+    s
+}
+
+test "a bolt jams the paddle but takes no life" {
+    let s = with_bolt()
+    s.mult = 3
+    backwall.rally_tests.run(mut s, 40)
+    assert s.pad.jam > 0.0
+    assert s.mult == 2
+    assert s.lives == 3
+    let (hw, _) = s.paddle_size()
+    assert hw < 30.0
+}
+
+test "swinging at a bolt sends it back to break a brick" {
+    let s = with_bolt()
+    put(mut s, 0, MID, 1, 1)
+    backwall.rally_tests.run(mut s, 24)
+    s.step(backwall.sim.Input { swing: true })
+    backwall.rally_tests.run(mut s, 90)
+    assert s.pad.jam == 0.0
+    assert s.cells[MID] == 0
+}
+
+test "a dodged bolt does nothing" {
+    let s = with_bolt()
+    s.bolts[0].x = 90.0
+    backwall.rally_tests.run(mut s, 66)
+    assert s.pad.jam == 0.0
+    assert !s.bolts[0].on
+}
+
+fn caught(gift: backwall.sim.Gift) -> backwall.sim.Sim {
+    let s = backwall.rally_tests.empty_court()
+    s.balls[0].z = 300.0
+    s.balls[0].dir = 1.0
+    s.pickups[0] = backwall.sim.Pickup { on: true, gift, z: 20.0 }
+    backwall.rally_tests.run(mut s, 20)
+    s
+}
+
+test "gifts work when caught" {
+    let multi = caught(.Multi)
+    assert multi.live_balls() == 3
+    let wide = caught(.Wide)
+    let (hw, _) = wide.paddle_size()
+    assert hw > 40.0
+    let net = caught(.Net)
+    assert net.nets == 1
+    let slow = caught(.Slow)
+    assert slow.speed() < 400.0
+    let fire = caught(.Fire)
+    assert fire.fire > 0.0
+}
+
+test "a net saves one miss" {
+    let s = backwall.rally_tests.empty_court()
+    s.nets = 1
+    s.balls[0].x = 120.0
+    backwall.rally_tests.run(mut s, 60)
+    assert s.lives == 3 && s.nets == 0
+    assert s.balls[0].dir > 0.0
+}
+
+test "a ball that never comes home is called back" {
+    let s = outbound()
+    for c in 0..7 { put(mut s, 0, 14 + c, 3, 1) }
+    for r in 0..5 {
+        for c in 0..7 { put(mut s, 1, r * 7 + c, 3, 1) }
+    }
+    for r in 0..5 {
+        for c in 0..7 { put(mut s, 0, r * 7 + c, 3, 1) }
+    }
+    s.balls[0].z = 348.0
+    backwall.rally_tests.run(mut s, 1500)
+    assert s.returns > 0 || s.lives < 3
+}

@@ -1,0 +1,58 @@
+namespace backwall.synth_tests
+
+/// Renders `blocks` blocks of 128 frames and returns the loudest sample.
+fn loudest(mut y: backwall.synth.Synth, blocks: u64) -> f32 {
+    let left: [f32; 128] = [0.0; 128]
+    let right: [f32; 128] = [0.0; 128]
+    let top: f32 = 0.0
+    for _ in 0..blocks {
+        y.render(mut left, mut right)
+        for v in left { top = std.f32.max(top, std.f32.abs(v)) }
+        for v in right { top = std.f32.max(top, std.f32.abs(v)) }
+    }
+    top
+}
+
+fn code(what: backwall.sim.What) -> u32 { backwall.synth.code_for(backwall.sim.Event { what, n: 3 }) }
+
+test "nothing playing is silence" {
+    let y = backwall.synth.Synth.new(48000.0)
+    assert loudest(mut y, 40) == 0.0
+}
+
+test "every sound is heard, stays in range and ends" {
+    for what in [backwall.sim.What.Swing, .Return, .Smash, .Early, .Wall, .Serve, .Miss, .LifeLost, .Over, .Crack, .Break, .Clank, .Boom, .CoreHit, .Breach, .Bolt, .Jam, .Deflect, .Net, .Gift, .Shard, .Perk, .Floor] {
+        let y = backwall.synth.Synth.new(48000.0)
+        y.play(code(what))
+        let top = loudest(mut y, 80)
+        assert top > 0.01 && top <= 1.0
+        let _ = loudest(mut y, 1100)
+        assert loudest(mut y, 10) == 0.0
+    }
+}
+
+test "a crowd of sounds over the music never clips" {
+    let y = backwall.synth.Synth.new(44100.0)
+    y.music(4, 3)
+    for _ in 0..40u64 {
+        y.play(code(.Boom))
+        y.play(code(.Smash))
+        y.play(code(.Breach))
+        assert loudest(mut y, 6) <= 1.0
+    }
+}
+
+test "music plays until told to stop and muting is silent" {
+    let y = backwall.synth.Synth.new(48000.0)
+    y.music(2, 1)
+    assert loudest(mut y, 400) > 0.02
+    y.volume = 0.0
+    let _ = loudest(mut y, 100)
+    assert loudest(mut y, 200) == 0.0
+    let z = backwall.synth.Synth.new(48000.0)
+    z.music(2, 1)
+    let _ = loudest(mut z, 200)
+    z.music(0, 1)
+    let _ = loudest(mut z, 800)
+    assert loudest(mut z, 100) == 0.0
+}

@@ -1,0 +1,1032 @@
+/// The rules of BACKWALL: one run, stepped 120 times a second.
+///
+/// The court is a shaft. The paddle slides in the plane z = 0, the back wall is at z = DEPTH, and
+/// bricks float in four layers between them. Everything here is deterministic: the same seed and
+/// the same inputs give the same run. Drawing and sound read this state and never write it.
+namespace backwall.sim
+
+pub const DT: f32 = 0.0083333333
+pub const HX: f32 = 160.0
+pub const HY: f32 = 90.0
+pub const DEPTH: f32 = 520.0
+pub const BALL_R: f32 = 8.0
+
+pub const BALLS: u64 = 6
+pub const PICKUPS: u64 = 24
+pub const BOLTS: u64 = 10
+pub const EVENTS: u64 = 48
+
+/// How long a swing stays live. Floors 1 and 2 are a little kinder.
+const SWING_SECS: f32 = 0.13
+const SWING_COOLDOWN: f32 = 0.30
+/// A swing this close to contact is perfect.
+const PERFECT_SECS: f32 = 0.055
+/// Up to this multiplier any smash raises it; beyond it only a perfect one does.
+const EASY_MULT: u32 = 3
+/// A swing this soon after an ordinary return is upgraded to a smash.
+const LATE_SECS: f32 = 0.07
+const JAM_SECS: f32 = 2.5
+pub const WIDE_SECS: f32 = 14.0
+pub const SLOW_SECS: f32 = 8.0
+pub const FIRE_SECS: f32 = 7.0
+pub const MAX_MULT: u32 = 9
+/// A ball that has flown this far without meeting the paddle comes straight home.
+const LOST_AFTER: f32 = 2000.0
+const BREACH_SECS: f32 = 1.1
+pub const FALL_SECS: f32 = 3.9
+pub const FALL_SPEED: f32 = 700.0
+pub const NO_TURRET: u32 = 999
+/// `turret` holds this while the core itself is taking aim.
+pub const CORE_AIMS: u32 = 1000
+const AIM_SECS: f32 = 0.6
+
+@repr(C, u32) @derive(Copy, Eq)
+pub enum Phase { Serve, Rally, Breach, Fall, Over }
+
+@repr(C, u32) @derive(Copy, Eq)
+pub enum What {
+    Swing, Return, Smash, Early, Wall, Serve, Miss, LifeLost, Over
+    Crack, Break, Clank, Boom, CoreHit, Breach
+    Bolt, Jam, Deflect, Net
+    Gift, Shard, Perk, Floor, Score
+}
+
+/// Something that happened this tick, for effects and sound.
+@repr(C) @derive(Copy)
+pub struct Event { pub what: What = .Swing, pub x: f32 = 0.0, pub y: f32 = 0.0, pub z: f32 = 0.0, pub n: u32 = 0 }
+
+/// What the player is doing this tick. `swing` is true only on the tick of the press.
+@derive(Copy)
+pub struct Input {
+    pub ax: f32 = 0.0
+    pub ay: f32 = 0.0
+    pub px: f32 = 0.0
+    pub py: f32 = 0.0
+    pub pointing: bool = false
+    pub swing: bool = false
+}
+
+/// A ball. Its sideways motion is stored as slope per unit of depth, so a shot keeps the same shape
+/// at any speed.
+@repr(C) @derive(Copy)
+pub struct Ball {
+    pub on: bool = false
+    pub held: bool = false
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub z: f32 = 0.0
+    pub dir: f32 = 1.0
+    pub mx: f32 = 0.0
+    pub my: f32 = 0.0
+    pub sx: f32 = 0.0
+    pub sy: f32 = 0.0
+    /// Bricks this ball can still plough through after a smash.
+    pub hot: u32 = 0
+    pub blast: bool = false
+    /// Units travelled since the paddle last touched it.
+    pub gone: f32 = 0.0
+}
+
+@repr(C) @derive(Copy)
+pub struct Paddle {
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub vx: f32 = 0.0
+    pub vy: f32 = 0.0
+    /// Seconds since the last swing.
+    pub swing: f32 = 9.0
+    pub cool: f32 = 0.0
+    pub jam: f32 = 0.0
+    pub wide: f32 = 0.0
+}
+
+@repr(C, u32) @derive(Copy, Eq)
+pub enum Path { Still, Slide, Circle, Roam }
+
+/// The glowing core on the back wall. Break it and the wall comes down.
+@repr(C) @derive(Copy)
+pub struct Core {
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub z: f32 = 494.0
+    pub r: f32 = 26.0
+    pub hp: u32 = 3
+    pub max: u32 = 3
+    pub path: Path = .Still
+    pub hurt: f32 = 0.0
+}
+
+@repr(C, u32) @derive(Copy, Eq)
+pub enum Gift { Multi, Wide, Slow, Net, Fire, Shard, PerkCard }
+
+@repr(C) @derive(Copy)
+pub struct Pickup {
+    pub on: bool = false
+    pub gift: Gift = .Shard
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub z: f32 = 0.0
+    pub speed: f32 = 170.0
+    /// For a perk card: which perk.
+    pub perk: u32 = 0
+}
+
+@repr(C) @derive(Copy)
+pub struct Bolt {
+    pub on: bool = false
+    pub friendly: bool = false
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub z: f32 = 0.0
+    pub vx: f32 = 0.0
+    pub vy: f32 = 0.0
+    pub vz: f32 = 0.0
+}
+
+@repr(C)
+pub struct Sim {
+    pub phase: Phase = .Serve
+    /// Seconds since this phase began.
+    pub t: f32 = 0.0
+    pub time: f32 = 0.0
+    pub rng: u32 = 1
+    pub freeze: u32 = 0
+
+    pub score: u32 = 0
+    pub mult: u32 = 1
+    pub lives: u32 = 3
+    pub floor: u32 = 1
+    pub nets: u32 = 0
+    pub returns: u32 = 0
+    pub smashes: u32 = 0
+    pub bricks: u32 = 0
+    pub best_mult: u32 = 1
+
+    pub pad: Paddle = Paddle {}
+    pub balls: [Ball; 6] = [Ball {}; 6]
+    pub late: f32 = 0.0
+    pub late_ball: u64 = 0
+    pub slow: f32 = 0.0
+    pub fire: f32 = 0.0
+
+    pub layout: u32 = 0
+    pub cells: [u8; 140] = [0; 140]
+    pub hp: [u8; 140] = [0; 140]
+    /// Seconds left of a hit flash per brick.
+    pub flash: [f32; 140] = [0.0; 140]
+    /// Ticks until a lit bomb goes off.
+    pub fuse: [u8; 140] = [0; 140]
+    pub sway: [f32; 4] = [0.0; 4]
+    pub sway_kind: [u8; 4] = [0; 4]
+    pub core: Core = Core {}
+    pub guards: u32 = 0
+    pub guard_hp: [u8; 4] = [0; 4]
+
+    pub pickups: [Pickup; 24] = [Pickup {}; 24]
+    pub bolts: [Bolt; 10] = [Bolt {}; 10]
+    /// The brick taking aim, or NO_TURRET, or CORE_AIMS.
+    pub turret: u32 = 999
+    pub turret_t: f32 = 2.0
+
+    pub perks: [u32; 12] = [0; 12]
+
+    pub events: [Event; 48] = [Event {}; 48]
+    pub event_count: u64 = 0
+}
+
+pub fn Sim.new(seed: u32) -> Sim {
+    let s = Sim { rng: if seed == 0 { 0x9e3779b9 } else { seed } }
+    backwall.chamber.build(mut s)
+    serve(mut s)
+    s
+}
+
+/// Uniform in 0..n.
+@overflow(wrap)
+pub fn Sim.pick(mut s: Sim, n: u32) -> u32 {
+    let r = s.rng
+    r ^= r << 13
+    r ^= r >> 17
+    r ^= r << 5
+    s.rng = r
+    (r >> 8) % n
+}
+
+/// Uniform in -1.0..1.0.
+pub fn Sim.spread(mut s: Sim) -> f32 { s.pick(2001).to_f32() / 1000.0 - 1.0 }
+
+pub fn Sim.emit(mut s: Sim, what: What, x: f32, y: f32, z: f32, n: u32) {
+    if s.event_count >= EVENTS { return }
+    s.events[s.event_count] = Event { what, x, y, z, n }
+    s.event_count += 1
+}
+
+pub fn Sim.has(s: Sim, p: backwall.perk.Perk) -> u32 { s.perks[p.index()] }
+
+pub fn Sim.enter(mut s: Sim, phase: Phase) {
+    s.phase = phase
+    s.t = 0.0
+}
+
+/// Scores `base` times the multiplier and shows the amount where it was earned.
+pub fn Sim.award(mut s: Sim, base: u32, x: f32, y: f32, z: f32) {
+    let points = base * s.mult
+    points += points * s.has(.Greed) / 4
+    s.score += points
+    s.emit(.Score, x, y, z, points)
+}
+
+/// Half-width and half-height of the paddle right now.
+pub fn Sim.paddle_size(s: Sim) -> (f32, f32) {
+    let k: f32 = 1.0 + 0.15 * s.has(.Grip).to_f32()
+    if s.pad.wide > 0.0 { k *= 1.4 }
+    if s.pad.jam > 0.0 { k *= 0.6 }
+    (30.0 * k, 21.0 * k)
+}
+
+pub fn Sim.swing_window(s: Sim) -> f32 {
+    let base = if s.floor <= 2 { SWING_SECS + 0.03 } else { SWING_SECS }
+    base * (1.0 + 0.35 * s.has(.Reach).to_f32())
+}
+
+/// Depth units per second for an ordinary ball.
+pub fn Sim.speed(s: Sim) -> f32 {
+    let floor = std.f32.min(510.0 + 32.0 * (s.floor - 1).to_f32(), 980.0)
+    // Keeps climbing, so a stalemate can't last.
+    let rally = 1.0 + std.f32.min(0.014 * s.returns.to_f32(), 0.9)
+    let v = floor * rally
+    if s.slow > 0.0 { v *= 0.68 }
+    v
+}
+
+pub fn Sim.live_balls(s: Sim) -> u32 {
+    let n: u32 = 0
+    for b in s.balls { if b.on { n += 1 } }
+    n
+}
+
+/// Puts a ball on the paddle.
+pub fn serve(mut s: Sim) {
+    for b in mut s.balls { b.on = false }
+    s.balls[0] = Ball { on: true, held: true, x: s.pad.x, y: s.pad.y, z: 10.0 }
+    s.late = 0.0
+    s.enter(.Serve)
+}
+
+fn launch(mut s: Sim) {
+    let lean = s.spread() * 0.08
+    s.balls[0].held = false
+    s.balls[0].dir = 1.0
+    s.balls[0].mx = lean - s.pad.x / HX * 0.12
+    s.balls[0].my = 0.0 - s.pad.y / HY * 0.08
+    s.balls[0].gone = 0.0
+    if s.has(.Twin) > 0 {
+        s.balls[1] = Ball { mx: 0.0 - s.balls[0].mx - 0.1, z: 4.0, ..s.balls[0] }
+    }
+    s.pad.swing = 9.0
+    s.emit(.Serve, s.pad.x, s.pad.y, 0.0, 0)
+    s.enter(.Rally)
+}
+
+/// Advances one tick.
+pub fn Sim.step(mut s: Sim, i: Input) {
+    s.event_count = 0
+    if i.swing { press(mut s) }
+    if s.freeze > 0 {
+        s.freeze -= 1
+        return
+    }
+    s.t += DT
+    s.time += DT
+    move_paddle(mut s, i)
+    move_parts(mut s)
+    match s.phase {
+        .Serve => {
+            s.balls[0].x = s.pad.x
+            s.balls[0].y = s.pad.y
+            if s.t > 4.0 { launch(mut s) }
+        }
+        .Rally => { rally(mut s) }
+        .Breach => { breach(mut s) }
+        .Fall => {
+            if s.t >= FALL_SECS { next_floor(mut s) }
+        }
+        .Over => {}
+    }
+}
+
+fn press(mut s: Sim) {
+    if s.phase == .Serve {
+        if s.t > 0.25 { launch(mut s) }
+        return
+    }
+    if s.phase == .Over || s.pad.cool > 0.0 { return }
+    s.pad.swing = 0.0
+    s.pad.cool = SWING_COOLDOWN
+    s.emit(.Swing, s.pad.x, s.pad.y, 0.0, 0)
+    if s.late > 0.0 && s.balls[s.late_ball].on {
+        let b = s.balls[s.late_ball]
+        smash(mut s, mut b, false)
+        s.balls[s.late_ball] = b
+    }
+}
+
+fn cooled(t: f32) -> f32 { std.f32.max(t - DT, 0.0) }
+
+fn move_paddle(mut s: Sim, i: Input) {
+    let p = s.pad
+    let (hw, hh) = s.paddle_size()
+    let ox = p.x
+    let oy = p.y
+    if i.pointing {
+        let reach = 2600.0 * DT
+        p.x += std.f32.clamp(i.px - p.x, -reach, reach)
+        p.y += std.f32.clamp(i.py - p.y, -reach, reach)
+    } else {
+        p.vx += (i.ax * 540.0 - p.vx) * 0.2
+        p.vy += (i.ay * 400.0 - p.vy) * 0.2
+        p.x += p.vx * DT
+        p.y += p.vy * DT
+    }
+    // Let the paddle lean past the wall so a ball hugging it can still be hit with either edge.
+    let lx = HX - hw * 0.4
+    let ly = HY - hh * 0.4
+    p.x = std.f32.clamp(p.x, 0.0 - lx, lx)
+    p.y = std.f32.clamp(p.y, 0.0 - ly, ly)
+    if i.pointing {
+        p.vx += ((p.x - ox) / DT - p.vx) * 0.25
+        p.vy += ((p.y - oy) / DT - p.vy) * 0.25
+    }
+    p.swing += DT
+    p.cool = cooled(p.cool)
+    p.jam = cooled(p.jam)
+    p.wide = cooled(p.wide)
+    s.pad = p
+}
+
+fn rally(mut s: Sim) {
+    s.late = cooled(s.late)
+    s.slow = cooled(s.slow)
+    s.fire = cooled(s.fire)
+    burn_fuses(mut s)
+    aim_turrets(mut s)
+    fly_bolts(mut s)
+    if s.phase != .Rally { return }
+    for n in 0..BALLS {
+        let b = s.balls[n]
+        if !b.on { continue }
+        fly(mut s, mut b, n)
+        s.balls[n] = b
+        if s.phase != .Rally { return }
+    }
+    if s.live_balls() == 0 { lose_life(mut s) }
+}
+
+fn lose_life(mut s: Sim) {
+    s.mult = 1
+    // The next rally starts at the floor's own pace again.
+    s.returns = 0
+    s.lives -= 1
+    if s.lives == 0 {
+        s.emit(.Over, 0.0, 0.0, 0.0, 0)
+        s.enter(.Over)
+        return
+    }
+    s.emit(.LifeLost, 0.0, 0.0, 0.0, s.lives)
+    serve(mut s)
+}
+
+/// Moves one ball for one tick in steps short enough not to tunnel through anything.
+fn fly(mut s: Sim, mut b: Ball, n: u64) {
+    let v = s.speed()
+    if b.hot > 0 { v *= 1.45 }
+    if b.dir < 0.0 && b.z < 140.0 && b.z > 0.0 { v *= 1.0 - 0.18 * s.has(.Clockwork).to_f32() }
+    let left = v * DT
+    while left > 0.0 && b.on {
+        let ds = std.f32.min(left, 5.0)
+        left -= ds
+        let before = b.z
+        if b.dir > 0.0 && s.has(.Steer) > 0 {
+            b.mx += (s.pad.x - b.x) / HX * 0.0005 * s.has(.Steer).to_f32() * ds
+            b.my += (s.pad.y - b.y) / HY * 0.0003 * s.has(.Steer).to_f32() * ds
+        }
+        drift(mut b, ds)
+        if wall_bounce(mut b) { s.emit(.Wall, b.x, b.y, b.z, 0) }
+        if b.gone < LOST_AFTER {
+            strike(mut s, mut b)
+            if s.phase != .Rally { return }
+        } else {
+            b.dir = -1.0
+        }
+        if b.dir > 0.0 && b.z >= DEPTH - BALL_R {
+            b.z = DEPTH - BALL_R
+            b.dir = -1.0
+            b.hot = 0
+            b.blast = false
+            s.emit(.Wall, b.x, b.y, DEPTH, 1)
+        }
+        if b.dir < 0.0 && before > 0.0 && b.z <= 0.0 { meet_paddle(mut s, mut b, n) }
+        if b.z < -150.0 {
+            b.on = false
+            s.emit(.Miss, b.x, b.y, 0.0, 0)
+        }
+    }
+}
+
+/// Free flight over `ds` units of depth.
+pub fn drift(mut b: Ball, ds: f32) {
+    b.mx = std.f32.clamp(b.mx + b.sx * ds, -0.8, 0.8)
+    b.my = std.f32.clamp(b.my + b.sy * ds, -0.5, 0.5)
+    b.x += b.mx * ds
+    b.y += b.my * ds
+    b.z += b.dir * ds
+    b.gone += ds
+}
+
+/// Keeps the ball inside the four side walls while it is in the shaft.
+pub fn wall_bounce(mut b: Ball) -> bool {
+    if b.z < 0.0 { return false }
+    let lx = HX - BALL_R
+    let ly = HY - BALL_R
+    let hit = false
+    if std.f32.abs(b.x) > lx {
+        b.x = std.f32.copysign(lx, b.x)
+        b.mx = 0.0 - std.f32.copysign(b.mx, b.x)
+        b.sx *= -0.4
+        hit = true
+    }
+    if std.f32.abs(b.y) > ly {
+        b.y = std.f32.copysign(ly, b.y)
+        b.my = 0.0 - std.f32.copysign(b.my, b.y)
+        b.sy *= -0.4
+        hit = true
+    }
+    hit
+}
+
+fn meet_paddle(mut s: Sim, mut b: Ball, n: u64) {
+    let (hw, hh) = s.paddle_size()
+    let ox = (b.x - s.pad.x) / (hw + BALL_R)
+    let oy = (b.y - s.pad.y) / (hh + BALL_R)
+    if std.f32.abs(ox) > 1.0 || std.f32.abs(oy) > 1.0 {
+        if s.nets > 0 {
+            s.nets -= 1
+            b.z = 0.0
+            b.dir = 1.0
+            b.gone = 0.0
+            s.emit(.Net, b.x, b.y, 0.0, s.nets)
+        }
+        return
+    }
+    b.z = 0.0
+    b.dir = 1.0
+    b.gone = 0.0
+    // Where it lands on the paddle aims it; a moving paddle puts curve on it.
+    // A return from near a wall leans back in, so a ball can't hug the edge forever.
+    b.mx = std.f32.clamp(b.mx * 0.15 + ox * 0.42 - b.x / HX * 0.10, -0.8, 0.8)
+    b.my = std.f32.clamp(b.my * 0.15 + oy * 0.25 - b.y / HY * 0.08, -0.5, 0.5)
+    b.sx = std.f32.clamp(s.pad.vx, -800.0, 800.0) * 0.0000009
+    b.sy = std.f32.clamp(s.pad.vy, -500.0, 500.0) * 0.0000007
+    s.returns += 1
+    if s.pad.swing <= s.swing_window() {
+        smash(mut s, mut b, s.pad.swing <= PERFECT_SECS)
+        return
+    }
+    if s.fire > 0.0 { b.hot = 3 }
+    if s.pad.cool > 0.0 {
+        if s.mult > 1 { s.mult -= 1 }
+        s.emit(.Early, b.x, b.y, 0.0, s.mult)
+    } else {
+        s.late = LATE_SECS
+        s.late_ball = n
+        s.emit(.Return, b.x, b.y, 0.0, s.mult)
+    }
+}
+
+fn smash(mut s: Sim, mut b: Ball, perfect: bool) {
+    b.hot = 2 + 2 * s.has(.Heavy)
+    b.blast = s.has(.Demolition) > 0
+    if perfect || s.mult < EASY_MULT { s.mult = std.num.min(s.mult + 1, MAX_MULT) }
+    s.best_mult = std.num.max(s.best_mult, s.mult)
+    s.smashes += 1
+    s.late = 0.0
+    s.pad.swing = 9.0
+    s.pad.cool = 0.0
+    s.freeze = 5
+    // The number carries the multiplier, plus 100 for a perfect one.
+    s.emit(.Smash, b.x, b.y, 0.0, if perfect { s.mult + 100 } else { s.mult })
+}
+
+// ---- the chamber ----------------------------------------------------------------------------
+
+/// Slides the layers, moves the core, and carries falling things toward the player.
+fn move_parts(mut s: Sim) {
+    for l in 0..4u64 {
+        let phase = s.time * (1.1 + 0.2 * l.to_f32()) + l.to_f32()
+        s.sway[l] = std.f32.sin(phase) * (if s.sway_kind[l] == 2 { 16.0 } else { 21.0 })
+    }
+    for i in 0..backwall.chamber.CELLS { s.flash[i] = cooled(s.flash[i]) }
+    s.core.hurt = cooled(s.core.hurt)
+    let t = s.time
+    match s.core.path {
+        .Still => {}
+        .Slide => { s.core.x = std.f32.sin(t * 0.9) * 90.0 }
+        .Circle => {
+            s.core.x = std.f32.cos(t * 0.8) * 80.0
+            s.core.y = std.f32.sin(t * 0.8) * 38.0
+        }
+        .Roam => {
+            s.core.x = std.f32.sin(t * 0.7) * 84.0
+            s.core.y = std.f32.sin(t * 1.1) * 36.0
+            s.core.z = 432.0 + std.f32.sin(t * 0.5) * 50.0
+        }
+    }
+    for n in 0..PICKUPS {
+        if s.pickups[n].on { fall_toward(mut s, n) }
+    }
+}
+
+/// Where guard `n` is on its orbit just in front of the core.
+pub fn Sim.guard_at(s: Sim, n: u64) -> (f32, f32, f32) {
+    let a = s.time * 1.5 + n.to_f32() * std.f32.TAU / std.num.max(s.guards, 1).to_f32()
+    let r = s.core.r + 30.0
+    (s.core.x + std.f32.cos(a) * r, s.core.y + std.f32.sin(a) * r * 0.75, s.core.z - 34.0)
+}
+
+/// Resolves the ball against whatever it overlaps: at most one thing per short step.
+fn strike(mut s: Sim, mut b: Ball) {
+    if hit_core(mut s, mut b) || hit_guard(mut s, mut b) { return }
+    let deep = (b.z - backwall.chamber.layer_z(0)) / backwall.chamber.LAYER_GAP + 0.5
+    if deep < 0.0 || deep >= backwall.chamber.LAYERS.to_f32() { return }
+    let l = deep.to_u64()
+    let dz = b.z - backwall.chamber.layer_z(l)
+    let reach_z = backwall.chamber.BRICK_Z + BALL_R
+    if std.f32.abs(dz) >= reach_z { return }
+    // The closest brick the ball touches in this layer.
+    let best: u64 = 999
+    let best_gap: f32 = 9.0
+    for k in 0..backwall.chamber.PER_LAYER {
+        let i = l * backwall.chamber.PER_LAYER + k
+        if s.cells[i] == 0 { continue }
+        let (cx, cy, _) = backwall.chamber.cell_center(s, i)
+        let gx = std.f32.abs(b.x - cx) / (backwall.chamber.BRICK_X + BALL_R * 0.75)
+        let gy = std.f32.abs(b.y - cy) / (backwall.chamber.BRICK_Y + BALL_R * 0.75)
+        let gap = std.f32.max(gx, gy)
+        if gap < 1.0 && gap < best_gap {
+            best = i
+            best_gap = gap
+        }
+    }
+    if best == 999 { return }
+    let kind = s.cells[best]
+    let (cx, cy, cz) = backwall.chamber.cell_center(s, best)
+    let hot = b.hot > 0
+    if hot && b.blast {
+        b.blast = false
+        boom(mut s, best)
+    }
+    damage(mut s, best, if hot { 2 } else { 1 }, false)
+    if hot && kind != backwall.chamber.STEEL && (s.cells[best] == 0 || kind == backwall.chamber.BOMB) {
+        b.hot -= 1
+        return
+    }
+    b.hot = 0
+    bounce(mut b, b.x - cx, b.y - cy, b.z - cz)
+}
+
+/// Turns the ball away from a brick through the face it came in by.
+fn bounce(mut b: Ball, dx: f32, dy: f32, dz: f32) {
+    let px = backwall.chamber.BRICK_X + BALL_R * 0.75 - std.f32.abs(dx)
+    let py = backwall.chamber.BRICK_Y + BALL_R * 0.75 - std.f32.abs(dy)
+    let pz = backwall.chamber.BRICK_Z + BALL_R - std.f32.abs(dz)
+    let into_z = b.dir * dz < 0.0
+    if into_z && pz <= std.f32.min(px, py) + 6.0 {
+        b.dir = 0.0 - b.dir
+        b.z += std.f32.copysign(pz, dz)
+    } else if px < py && b.mx * dx < 0.0 {
+        b.mx = 0.0 - b.mx
+        b.x += std.f32.copysign(px, dx)
+    } else if b.my * dy < 0.0 {
+        b.my = 0.0 - b.my
+        b.y += std.f32.copysign(py, dy)
+    } else if into_z {
+        b.dir = 0.0 - b.dir
+        b.z += std.f32.copysign(pz, dz)
+    }
+}
+
+fn hit_core(mut s: Sim, mut b: Ball) -> bool {
+    let c = s.core
+    if c.hp == 0 || c.hurt > 0.0 { return false }
+    let reach = c.r + BALL_R
+    let dx = b.x - c.x
+    let dy = b.y - c.y
+    let dz = b.z - c.z
+    if dx * dx + dy * dy + dz * dz > reach * reach { return false }
+    let hot = b.hot > 0
+    b.hot = 0
+    b.dir = if dz <= 0.0 { -1.0 } else { 1.0 }
+    b.mx = std.f32.clamp(b.mx + dx * 0.004, -0.6, 0.6)
+    b.my = std.f32.clamp(b.my + dy * 0.004, -0.4, 0.4)
+    hurt_core(mut s, if hot { 2 } else { 1 }, b.x, b.y, b.z)
+    true
+}
+
+fn hurt_core(mut s: Sim, amount: u32, x: f32, y: f32, z: f32) {
+    if s.core.hp == 0 || s.phase != .Rally { return }
+    s.core.hp -= std.num.min(s.core.hp, amount)
+    s.core.hurt = 0.18
+    s.emit(.CoreHit, x, y, z, s.core.hp)
+    s.award(50, s.core.x, s.core.y, s.core.z)
+    if s.core.hp > 0 { return }
+    s.award(100 + 25 * s.floor, 0.0, 0.0, 300.0)
+    s.emit(.Breach, s.core.x, s.core.y, s.core.z, s.floor)
+    s.freeze = 10
+    s.pickups = [Pickup {}; 24]
+    s.bolts = [Bolt {}; 10]
+    s.enter(.Breach)
+}
+
+fn hit_guard(mut s: Sim, mut b: Ball) -> bool {
+    if s.core.hp == 0 { return false }
+    for n in 0..s.guards.to_u64() {
+        if s.guard_hp[n] == 0 { continue }
+        let (x, y, z) = s.guard_at(n)
+        let dx = b.x - x
+        let dy = b.y - y
+        let dz = b.z - z
+        let r = 15.0 + BALL_R
+        if std.f32.abs(dx) > r || std.f32.abs(dy) > r || std.f32.abs(dz) > 8.0 + BALL_R { continue }
+        if b.dir * dz > 0.0 { continue }
+        let dealt: u8 = if b.hot > 0 { 2 } else { 1 }
+        s.guard_hp[n] -= std.num.min(s.guard_hp[n], dealt)
+        if s.guard_hp[n] == 0 {
+            s.emit(.Break, x, y, z, 2)
+            s.award(40, x, y, z)
+        } else {
+            s.emit(.Crack, x, y, z, 2)
+        }
+        b.hot = 0
+        b.dir = 0.0 - b.dir
+        return true
+    }
+    false
+}
+
+/// Takes `amount` off a brick. Only blasts break steel.
+fn damage(mut s: Sim, i: u64, amount: u8, blast: bool) {
+    let kind = s.cells[i]
+    if kind == 0 { return }
+    let (x, y, z) = backwall.chamber.cell_center(s, i)
+    s.flash[i] = 0.14
+    if kind == backwall.chamber.STEEL && !blast {
+        s.emit(.Clank, x, y, z, 0)
+        return
+    }
+    if kind == backwall.chamber.BOMB {
+        if s.fuse[i] == 0 { s.fuse[i] = if blast { 9 } else { 1 } }
+        return
+    }
+    if s.hp[i] > amount {
+        s.hp[i] -= amount
+        s.emit(.Crack, x, y, z, kind.to_u32())
+        s.award(5, x, y, z)
+        return
+    }
+    s.cells[i] = 0
+    s.bricks += 1
+    s.emit(.Break, x, y, z, kind.to_u32())
+    s.award(worth(kind), x, y, z)
+    if s.turret == i.to_u32() {
+        s.turret = NO_TURRET
+        s.turret_t = 1.5
+    }
+    if kind == backwall.chamber.GIFT || s.pick(100) < 4 * s.has(.Lucky) { drop_gift(mut s, x, y, z) }
+}
+
+fn worth(kind: u8) -> u32 {
+    match kind {
+        2 => 25
+        3 => 40
+        5 => 20
+        6 => 50
+        _ => 10
+    }
+}
+
+fn burn_fuses(mut s: Sim) {
+    for i in 0..backwall.chamber.CELLS {
+        if s.fuse[i] == 0 { continue }
+        s.fuse[i] -= 1
+        if s.fuse[i] > 0 || s.cells[i] == 0 { continue }
+        let (x, y, z) = backwall.chamber.cell_center(s, i)
+        s.cells[i] = 0
+        s.bricks += 1
+        s.award(20, x, y, z)
+        boom(mut s, i)
+        if s.phase != .Rally { return }
+    }
+}
+
+fn apart(a: u64, b: u64) -> u64 { if a > b { a - b } else { b - a } }
+
+/// Breaks every brick touching cell `i`, corners and depth included.
+fn boom(mut s: Sim, i: u64) {
+    let (x, y, z) = backwall.chamber.cell_center(s, i)
+    s.emit(.Boom, x, y, z, 0)
+    let (l, r, c) = backwall.chamber.place(i)
+    for j in 0..backwall.chamber.CELLS {
+        if j == i { continue }
+        let (l2, r2, c2) = backwall.chamber.place(j)
+        if apart(l, l2) <= 1 && apart(r, r2) <= 1 && apart(c, c2) <= 1 { damage(mut s, j, 2, true) }
+    }
+    let dx = s.core.x - x
+    let dy = s.core.y - y
+    let dz = s.core.z - z
+    if dx * dx + dy * dy + dz * dz < 85.0 * 85.0 { hurt_core(mut s, 2, s.core.x, s.core.y, s.core.z) }
+}
+
+// ---- gifts and the drop between floors --------------------------------------------------------
+
+fn add_pickup(mut s: Sim, p: Pickup) {
+    for n in 0..PICKUPS {
+        if !s.pickups[n].on {
+            s.pickups[n] = p
+            return
+        }
+    }
+}
+
+fn drop_gift(mut s: Sim, x: f32, y: f32, z: f32) {
+    let gift: Gift = match s.pick(6) {
+        0 | 1 => .Multi
+        2 => .Wide
+        3 => .Slow
+        4 => .Net
+        _ => .Fire
+    }
+    add_pickup(mut s, Pickup { on: true, gift, x: x * 0.85, y: y * 0.8, z })
+}
+
+fn fall_toward(mut s: Sim, n: u64) {
+    let p = s.pickups[n]
+    p.z -= p.speed * DT
+    s.pickups[n].z = p.z
+    if p.z > 0.0 { return }
+    if p.gift == .PerkCard {
+        take_card(mut s)
+        return
+    }
+    let (hw, hh) = s.paddle_size()
+    if std.f32.abs(p.x - s.pad.x) < hw + 14.0 && std.f32.abs(p.y - s.pad.y) < hh + 14.0 {
+        s.pickups[n].on = false
+        collect(mut s, p)
+    } else if p.z < -40.0 {
+        s.pickups[n].on = false
+    }
+}
+
+fn collect(mut s: Sim, p: Pickup) {
+    if p.gift == .Shard {
+        s.emit(.Shard, p.x, p.y, 0.0, (s.t * 5.0).to_u32())
+        s.award(25, p.x, p.y, 0.0)
+        return
+    }
+    s.emit(.Gift, p.x, p.y, 0.0, gift_index(p.gift))
+    s.award(30, p.x, p.y, 0.0)
+    match p.gift {
+        .Multi => { split(mut s) }
+        .Wide => { s.pad.wide = WIDE_SECS }
+        .Slow => { s.slow = SLOW_SECS }
+        .Net => { s.nets = std.num.min(s.nets + 1, 3) }
+        .Fire => { s.fire = FIRE_SECS }
+        _ => {}
+    }
+}
+
+pub fn gift_index(g: Gift) -> u32 {
+    match g {
+        .Multi => 0
+        .Wide => 1
+        .Slow => 2
+        .Net => 3
+        .Fire => 4
+        .Shard => 5
+        .PerkCard => 6
+    }
+}
+
+/// Splits the first live ball into three.
+fn split(mut s: Sim) {
+    let from: u64 = 99
+    for n in 0..BALLS { if s.balls[n].on && !s.balls[n].held && from == 99 { from = n } }
+    if from == 99 { return }
+    let b = s.balls[from]
+    let lean: f32 = 0.16
+    for n in 0..BALLS {
+        if s.balls[n].on || lean < -0.2 { continue }
+        s.balls[n] = Ball { on: true, mx: std.f32.clamp(b.mx + lean, -0.7, 0.7), sx: 0.0, sy: 0.0, hot: 0, ..b }
+        lean -= 0.32
+    }
+}
+
+/// The wall is coming down: the leftover bricks shatter a few at a time.
+fn breach(mut s: Sim) {
+    for b in mut s.balls { b.on = false }
+    for n in 0..2 {
+        let i = s.pick(140).to_u64()
+        for k in 0..backwall.chamber.CELLS {
+            let j = (i + k) % backwall.chamber.CELLS
+            if s.cells[j] != 0 && s.t > 0.1 {
+                let (x, y, z) = backwall.chamber.cell_center(s, j)
+                s.cells[j] = 0
+                s.score += 5 * s.mult
+                if n == 0 { s.emit(.Break, x, y, z, 0) }
+                break
+            }
+        }
+    }
+    if s.t >= BREACH_SECS { begin_fall(mut s) }
+}
+
+fn begin_fall(mut s: Sim) {
+    s.cells = [0; 140]
+    s.enter(.Fall)
+    s.pad.jam = 0.0
+    let shape = s.pick(3)
+    let turn = s.spread() * 3.0
+    for n in 0..14 {
+        let k = n.to_f32()
+        let a = turn + k * (if shape == 0 { 0.45 } else { 0.3 })
+        let x = std.f32.sin(a) * 105.0
+        let y = if shape == 1 { std.f32.sin(a * 2.0) * 45.0 } else { std.f32.cos(a) * 48.0 }
+        add_pickup(mut s, Pickup { on: true, gift: .Shard, x, y, z: 560.0 + k * 90.0, speed: FALL_SPEED })
+    }
+    let a = offer(mut s, 99)
+    let b = offer(mut s, a)
+    add_pickup(mut s, Pickup { on: true, gift: .PerkCard, x: -78.0, z: 2380.0, speed: FALL_SPEED, perk: a })
+    add_pickup(mut s, Pickup { on: true, gift: .PerkCard, x: 78.0, z: 2380.0, speed: FALL_SPEED, perk: b })
+}
+
+/// A random perk that still has room to grow and isn't `other`.
+fn offer(mut s: Sim, other: u32) -> u32 {
+    for _ in 0..60 {
+        let n = s.pick(backwall.perk.COUNT)
+        if n != other && s.perks[n.to_u64()] < backwall.perk.from_index(n).limit() { return n }
+    }
+    if other == 5 { 8 } else { 5 }
+}
+
+fn take_card(mut s: Sim) {
+    let right = s.pad.x > 0.0
+    for n in 0..PICKUPS {
+        let p = s.pickups[n]
+        if !p.on || p.gift != .PerkCard { continue }
+        s.pickups[n].on = false
+        if (p.x > 0.0) != right { continue }
+        s.perks[p.perk.to_u64()] += 1
+        if backwall.perk.from_index(p.perk) == .Spare { s.lives = std.num.min(s.lives + 1, 9) }
+        s.emit(.Perk, p.x, p.y, 0.0, p.perk)
+    }
+}
+
+fn next_floor(mut s: Sim) {
+    s.floor += 1
+    s.returns = 0
+    s.pickups = [Pickup {}; 24]
+    backwall.chamber.build(mut s)
+    s.nets = std.num.max(s.nets, s.has(.Net))
+    s.emit(.Floor, 0.0, 0.0, 0.0, s.floor)
+    serve(mut s)
+}
+
+// ---- turrets ----------------------------------------------------------------------------------
+
+fn aim_turrets(mut s: Sim) {
+    s.turret_t -= DT
+    if s.turret_t > 0.0 { return }
+    if s.turret == NO_TURRET {
+        s.turret = next_turret(mut s)
+        s.turret_t = AIM_SECS
+        return
+    }
+    let from: (f32, f32, f32) = if s.turret == CORE_AIMS { (s.core.x, s.core.y, s.core.z) } else { backwall.chamber.cell_center(s, s.turret.to_u64()) }
+    fire(mut s, from.0, from.1, from.2)
+    s.turret = NO_TURRET
+    s.turret_t = std.f32.max(3.4 - 0.12 * s.floor.to_f32(), 1.2)
+}
+
+fn next_turret(mut s: Sim) -> u32 {
+    if s.floor % 5 == 0 { return CORE_AIMS }
+    let start = s.pick(140).to_u64()
+    for k in 0..backwall.chamber.CELLS {
+        let i = (start + k) % backwall.chamber.CELLS
+        if s.cells[i] == backwall.chamber.TURRET { return i.to_u32() }
+    }
+    NO_TURRET
+}
+
+fn fire(mut s: Sim, x: f32, y: f32, z: f32) {
+    let vz = 230.0 + 7.0 * std.num.min(s.floor, 20).to_f32()
+    let secs = z / vz
+    for n in 0..BOLTS {
+        if s.bolts[n].on { continue }
+        s.bolts[n] = Bolt { on: true, x, y, z, vx: (s.pad.x - x) / secs, vy: (s.pad.y - y) / secs, vz: 0.0 - vz }
+        s.emit(.Bolt, x, y, z, 0)
+        return
+    }
+}
+
+fn fly_bolts(mut s: Sim) {
+    for n in 0..BOLTS {
+        let b = s.bolts[n]
+        if !b.on { continue }
+        let was = b.z
+        b.x += b.vx * DT
+        b.y += b.vy * DT
+        b.z += b.vz * DT
+        if b.friendly {
+            burn_through(mut s, mut b)
+        } else if was > 0.0 && b.z <= 0.0 {
+            meet_bolt(mut s, mut b)
+        } else if b.z < -60.0 {
+            b.on = false
+        }
+        if s.phase != .Rally { return }
+        s.bolts[n] = b
+    }
+}
+
+fn meet_bolt(mut s: Sim, mut b: Bolt) {
+    let (hw, hh) = s.paddle_size()
+    if std.f32.abs(b.x - s.pad.x) > hw + 3.0 || std.f32.abs(b.y - s.pad.y) > hh + 3.0 { return }
+    if s.pad.swing <= s.swing_window() + 0.04 {
+        b.friendly = true
+        b.z = 1.0
+        b.vx = 0.0 - b.vx * 2.5
+        b.vy = 0.0 - b.vy * 2.5
+        b.vz = 0.0 - b.vz * 2.5
+        s.emit(.Deflect, b.x, b.y, 0.0, 0)
+        s.award(30, b.x, b.y, 0.0)
+        return
+    }
+    b.on = false
+    s.pad.jam = JAM_SECS
+    if s.mult > 1 { s.mult -= 1 }
+    s.emit(.Jam, b.x, b.y, 0.0, s.mult)
+}
+
+/// A bolt on its way back breaks the first thing it meets.
+fn burn_through(mut s: Sim, mut b: Bolt) {
+    if b.z > DEPTH || std.f32.abs(b.x) > HX || std.f32.abs(b.y) > HY {
+        b.on = false
+        return
+    }
+    let dx = b.x - s.core.x
+    let dy = b.y - s.core.y
+    let dz = b.z - s.core.z
+    let r = s.core.r + 8.0
+    if s.core.hp > 0 && dx * dx + dy * dy + dz * dz < r * r {
+        b.on = false
+        hurt_core(mut s, 1, b.x, b.y, b.z)
+        return
+    }
+    for i in 0..backwall.chamber.CELLS {
+        if s.cells[i] == 0 { continue }
+        let (x, y, z) = backwall.chamber.cell_center(s, i)
+        if std.f32.abs(b.z - z) < 24.0 && std.f32.abs(b.x - x) < 23.0 && std.f32.abs(b.y - y) < 18.0 {
+            b.on = false
+            damage(mut s, i, 2, false)
+            return
+        }
+    }
+}
+
+/// Where the ball will cross the paddle's plane if nothing gets in the way, and how far off that is.
+pub fn landing(from: Ball) -> (f32, f32, f32) {
+    let b = from
+    let far: f32 = 0.0
+    while b.z > 0.0 && far < 1400.0 {
+        drift(mut b, 6.0)
+        let _ = wall_bounce(mut b)
+        if b.z >= DEPTH - BALL_R { b.dir = -1.0 }
+        far += 6.0
+    }
+    (b.x, b.y, far)
+}
+
+/// The next ball to reach the paddle's plane: where it lands and how many seconds away it is.
+/// Seconds is over 100 when none is coming.
+pub fn Sim.incoming(s: Sim) -> (f32, f32, f32) {
+    let soon: f32 = 99999.0
+    let at: (f32, f32) = (0.0, 0.0)
+    for b in s.balls {
+        if !b.on || b.held || b.dir > 0.0 || b.z <= 0.0 { continue }
+        let (x, y, far) = landing(b)
+        if far < soon {
+            soon = far
+            at = (x, y)
+        }
+    }
+    (at.0, at.1, soon / s.speed())
+}

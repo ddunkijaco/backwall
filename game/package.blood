@@ -1,0 +1,6 @@
+Package {
+    name: "backwall"
+    version: "1.0.0"
+    // Exports only: the module imports nothing from the page.
+    ffi: Ffi { symbols: ["bw_*"] }
+}

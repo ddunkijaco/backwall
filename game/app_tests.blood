@@ -1,0 +1,75 @@
+namespace backwall.app_tests
+
+fn playing() -> backwall.app.App {
+    let a = backwall.app.App.new(42)
+    a.press()
+    a.press()
+    a
+}
+
+fn frames(mut a: backwall.app.App, count: u64, ms: f32) { for _ in 0..count { a.advance(ms) } }
+
+test "one press skips the boot screen and the next starts a run" {
+    let a = backwall.app.App.new(42)
+    assert a.mode == .Boot
+    a.press()
+    assert a.mode == .Title
+    a.press()
+    assert a.mode == .Play
+    assert a.sim.score == 0 && a.sim.lives == 3
+}
+
+test "60, 120 and 144 Hz screens reach the same moment of the same run" {
+    let slow = playing()
+    let fast = playing()
+    let odd = playing()
+    frames(mut slow, 600, 16.666667)
+    frames(mut fast, 1200, 8.333333)
+    frames(mut odd, 1440, 6.944444)
+    assert std.f32.abs(slow.sim.time - fast.sim.time) < 0.02
+    assert std.f32.abs(slow.sim.time - odd.sim.time) < 0.02
+    assert slow.sim.score == fast.sim.score && slow.sim.score == odd.sim.score
+    assert slow.sim.lives == fast.sim.lives && slow.sim.lives == odd.sim.lives
+}
+
+test "a long stall is dropped instead of played out" {
+    let a = playing()
+    a.advance(60000.0)
+    assert a.sim.time < 0.2
+}
+
+test "pausing stops the run and a press resumes it" {
+    let a = playing()
+    frames(mut a, 30, 16.0)
+    a.pause()
+    let at = a.sim.time
+    frames(mut a, 60, 16.0)
+    assert a.mode == .Paused && a.sim.time == at
+    a.press()
+    frames(mut a, 5, 16.0)
+    assert a.mode == .Play && a.sim.time > at
+}
+
+test "game over keeps the best score and a press starts a different run" {
+    let a = playing()
+    a.best = 500
+    a.sim.score = 900
+    a.sim.lives = 1
+    a.sim.phase = .Rally
+    a.sim.balls[0] = backwall.sim.Ball { on: true, x: 140.0, z: 5.0, dir: -1.0 }
+    frames(mut a, 100, 16.0)
+    assert a.mode == .Over
+    assert a.best == 900 && a.record
+    // Mashing swing as the ball is lost doesn't skip the score.
+    let b = playing()
+    b.sim.lives = 1
+    b.sim.phase = .Rally
+    b.sim.balls[0] = backwall.sim.Ball { on: true, x: 140.0, z: 5.0, dir: -1.0 }
+    while b.mode == .Play { b.advance(16.0) }
+    b.press()
+    assert b.mode == .Over
+    let seed = a.seed
+    a.press()
+    assert a.mode == .Play && a.sim.score == 0 && a.best == 900
+    assert a.seed != seed
+}

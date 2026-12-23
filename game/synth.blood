@@ -1,0 +1,331 @@
+/// All the sound: a small bank of voices, the effects for each event, and the music sequencer.
+///
+/// Waves are quantised to 64 steps for the grain of an old handheld. It runs in the browser's audio
+/// thread in its own copy of the module, fed with codes made by `code_for`.
+namespace backwall.synth
+
+const VOICES: u64 = 20
+
+@repr(C, u32) @derive(Copy, Eq)
+pub enum Wave { Square, Pulse, Triangle, Saw, Noise, Sine }
+
+@repr(C) @derive(Copy)
+pub struct Voice {
+    pub on: bool = false
+    pub wave: Wave = .Square
+    pub hz: f32 = 440.0
+    /// Pitch factor per sample.
+    pub bend: f32 = 1.0
+    pub vol: f32 = 0.0
+    pub pan: f32 = 0.0
+    pub age: f32 = 0.0
+    pub secs: f32 = 0.1
+    /// Seconds to wait before it starts.
+    pub wait: f32 = 0.0
+    pub phase: f32 = 0.0
+    pub hold: f32 = 0.0
+}
+
+@repr(C)
+pub struct Synth {
+    pub rate: f32 = 48000.0
+    pub voices: [Voice; 20] = [Voice {}; 20]
+    pub next: u64 = 0
+    pub rng: u32 = 22222
+    pub volume: f32 = 1.0
+    /// `volume`, eased so muting doesn't click.
+    pub gain: f32 = 1.0
+    pub level: u32 = 0
+    pub floor: u32 = 1
+    pub step: u32 = 0
+    /// Samples until the next sixteenth note.
+    pub until: f32 = 0.0
+}
+
+pub fn Synth.new(rate: f32) -> Synth { Synth { rate: std.f32.clamp(rate, 8000.0, 192000.0) } }
+
+fn number(w: backwall.sim.What) -> u32 {
+    match w {
+        .Swing => 1
+        .Return => 2
+        .Smash => 3
+        .Early => 4
+        .Wall => 5
+        .Serve => 6
+        .Miss => 7
+        .LifeLost => 8
+        .Over => 9
+        .Crack => 10
+        .Break => 11
+        .Clank => 12
+        .Boom => 13
+        .CoreHit => 14
+        .Breach => 15
+        .Bolt => 16
+        .Jam => 17
+        .Deflect => 18
+        .Net => 19
+        .Gift => 20
+        .Shard => 21
+        .Perk => 22
+        .Floor => 23
+        .Score => 0
+    }
+}
+
+/// Packs an event for the audio thread: the sound, its number and where it is from left to right.
+/// 0 means the event is silent.
+pub fn code_for(e: backwall.sim.Event) -> u32 {
+    let what = number(e.what)
+    if what == 0 { return 0 }
+    let pan = (std.f32.clamp(e.x / backwall.sim.HX, -1.0, 1.0) * 100.0 + 100.0).to_u32()
+    what | (std.num.min(e.n, 65535) << 8) | (pan << 24)
+}
+
+fn Synth.voice(mut y: Synth, v: Voice) {
+    // Take a free voice, or steal the oldest slot in turn.
+    let slot = y.next
+    for k in 0..VOICES {
+        let n = (y.next + k) % VOICES
+        if !y.voices[n].on {
+            slot = n
+            break
+        }
+    }
+    y.voices[slot] = v
+    y.next = (slot + 1) % VOICES
+}
+
+/// Starts a note that slides from `hz` to `to` over `secs`.
+fn Synth.note(mut y: Synth, wave: Wave, hz: f32, to: f32, secs: f32, vol: f32, pan: f32, wait: f32) {
+    let bend = std.f32.exp(std.f32.ln(to / hz) / (secs * y.rate))
+    y.voice(Voice { on: true, wave, hz, bend, vol, pan: pan * 0.6, secs, wait })
+}
+
+/// A minor pentatonic scale going up from A4.
+fn scale_note(n: u32) -> f32 {
+    let steps: [u32; 5] = [0, 3, 5, 7, 10]
+    tone((steps[(n % 5).to_u64()] + 12 * std.num.min(n / 5, 3)).to_f32() + 24.0)
+}
+
+/// `semis` semitones above A2.
+fn tone(semis: f32) -> f32 { 110.0 * std.f32.exp2(semis / 12.0) }
+
+/// Plays a code from `code_for`.
+pub fn Synth.play(mut y: Synth, code: u32) {
+    let n = (code >> 8) & 0xffff
+    let pan = (code >> 24).to_f32() / 100.0 - 1.0
+    match code & 0xff {
+        1 => { y.note(.Noise, 5200.0, 1800.0, 0.07, 0.10, pan, 0.0) }
+        2 => {
+            y.note(.Pulse, 330.0, 300.0, 0.08, 0.22, pan, 0.0)
+            y.note(.Triangle, 165.0, 120.0, 0.10, 0.30, pan, 0.0)
+        }
+        3 => {
+            let mult = (n % 100).to_f32()
+            y.note(.Saw, 220.0, 55.0, 0.20, 0.30, pan, 0.0)
+            y.note(.Noise, 6000.0, 700.0, 0.12, 0.24, pan, 0.0)
+            y.note(.Square, tone(24.0 + mult), tone(31.0 + mult), 0.13, 0.16, pan, 0.0)
+            if n >= 100 {
+                y.note(.Pulse, tone(36.0 + mult), tone(36.0 + mult), 0.10, 0.15, pan, 0.05)
+                y.note(.Pulse, tone(43.0 + mult), tone(43.0 + mult), 0.16, 0.15, pan, 0.10)
+            }
+        }
+        4 => { y.note(.Triangle, 190.0, 95.0, 0.18, 0.34, pan, 0.0) }
+        5 => {
+            if n == 1 { y.note(.Triangle, 260.0, 130.0, 0.10, 0.30, pan, 0.0) } else { y.note(.Triangle, 620.0, 560.0, 0.04, 0.14, pan, 0.0) }
+        }
+        6 => { y.note(.Pulse, 330.0, 880.0, 0.12, 0.18, pan, 0.0) }
+        7 => { y.note(.Saw, 420.0, 60.0, 0.45, 0.26, pan, 0.0) }
+        8 => {
+            for k in 0..3u32 { y.note(.Square, tone(19.0 - k.to_f32() * 4.0), tone(18.0 - k.to_f32() * 4.0), 0.16, 0.16, 0.0, 0.12 + k.to_f32() * 0.13) }
+        }
+        9 => {
+            for k in 0..5u32 { y.note(.Square, tone(24.0 - k.to_f32() * 5.0), tone(23.5 - k.to_f32() * 5.0), 0.30, 0.17, 0.0, k.to_f32() * 0.2) }
+            y.note(.Triangle, 55.0, 40.0, 1.0, 0.36, 0.0, 1.0)
+        }
+        10 => { y.note(.Pulse, 780.0, 620.0, 0.05, 0.15, pan, 0.0) }
+        11 => {
+            let up = y.random() % 5
+            y.note(.Noise, 4200.0, 900.0, 0.10, 0.17, pan, 0.0)
+            y.note(.Square, scale_note(up + n), scale_note(up + n), 0.08, 0.13, pan, 0.0)
+        }
+        12 => {
+            y.note(.Square, 1870.0, 1860.0, 0.09, 0.09, pan, 0.0)
+            y.note(.Square, 2490.0, 2480.0, 0.07, 0.08, pan, 0.0)
+        }
+        13 => {
+            y.note(.Noise, 2600.0, 180.0, 0.42, 0.34, pan, 0.0)
+            y.note(.Sine, 130.0, 32.0, 0.36, 0.50, pan, 0.0)
+        }
+        14 => {
+            // Rises as the core gets closer to breaking.
+            let near = 14.0 - std.num.min(n, 14).to_f32()
+            y.note(.Saw, 170.0, 70.0, 0.18, 0.30, pan, 0.0)
+            y.note(.Pulse, tone(18.0 + near), tone(30.0 + near), 0.16, 0.18, pan, 0.02)
+        }
+        15 => {
+            y.note(.Noise, 7000.0, 120.0, 1.1, 0.34, 0.0, 0.0)
+            y.note(.Sine, 160.0, 28.0, 0.9, 0.50, 0.0, 0.0)
+            for k in 0..8u32 { y.note(.Pulse, scale_note(k + 2), scale_note(k + 2), 0.14, 0.14, 0.0, 0.16 + k.to_f32() * 0.075) }
+        }
+        16 => { y.note(.Pulse, 1400.0, 420.0, 0.20, 0.15, pan, 0.0) }
+        17 => {
+            y.note(.Saw, 96.0, 70.0, 0.34, 0.32, pan, 0.0)
+            y.note(.Noise, 1500.0, 500.0, 0.16, 0.20, pan, 0.0)
+        }
+        18 => { y.note(.Pulse, 700.0, 2100.0, 0.13, 0.20, pan, 0.0) }
+        19 => {
+            y.note(.Triangle, 280.0, 640.0, 0.14, 0.34, pan, 0.0)
+            y.note(.Triangle, 280.0, 640.0, 0.14, 0.22, pan, 0.11)
+        }
+        20 => { for k in 0..4u32 { y.note(.Square, scale_note(k * 2 + 1), scale_note(k * 2 + 1), 0.09, 0.14, pan, k.to_f32() * 0.055) } }
+        21 => { y.note(.Pulse, scale_note(n), scale_note(n), 0.10, 0.17, pan, 0.0) }
+        22 => { for k in 0..4u32 { y.note(.Pulse, tone(12.0 + k.to_f32() * 5.0), tone(12.0 + k.to_f32() * 5.0), 0.40, 0.13, pan, k.to_f32() * 0.05) } }
+        23 => { y.note(.Square, tone(12.0), tone(12.0), 0.18, 0.13, 0.0, 0.0) }
+        _ => {}
+    }
+}
+
+@overflow(wrap)
+fn Synth.random(mut y: Synth) -> u32 {
+    let r = y.rng
+    r ^= r << 13
+    r ^= r >> 17
+    r ^= r << 5
+    y.rng = r
+    r >> 8
+}
+
+/// `level` as in `App.music`; the floor picks the key and the chords.
+pub fn Synth.music(mut y: Synth, level: u32, floor: u32) {
+    if y.level == 0 && level > 0 {
+        y.step = 0
+        y.until = 0.0
+    }
+    y.level = level
+    y.floor = floor
+}
+
+const CHORDS: [f32; 16] = [
+    0.0, 8.0, 3.0, 10.0,
+    0.0, 5.0, 8.0, 7.0,
+    0.0, 10.0, 8.0, 10.0,
+    0.0, 3.0, 5.0, 8.0,
+]
+const KEYS: [f32; 5] = [0.0, 3.0, -2.0, 5.0, 1.0]
+/// Bass rhythm: 0 rests, 1 plays the root, 2 the octave, 3 the fifth.
+const BASS: [u8; 32] = [
+    1, 0, 1, 1, 2, 0, 1, 0, 1, 0, 1, 3, 2, 0, 3, 0,
+    1, 1, 0, 1, 0, 2, 1, 0, 1, 1, 0, 3, 0, 2, 3, 2,
+]
+const LEAD: [u8; 32] = [
+    12, 0, 0, 7, 0, 0, 10, 0, 12, 0, 15, 0, 14, 0, 10, 0,
+    7, 0, 0, 10, 0, 0, 12, 0, 15, 0, 14, 0, 12, 10, 7, 0,
+]
+
+/// Plays the sixteenth note `y.step`.
+fn Synth.beat(mut y: Synth) {
+    let at = (y.step % 16).to_u64()
+    let bar = y.step / 16
+    let song = ((y.floor - 1) / 5 + y.floor).to_u64() % 4
+    let root = CHORDS[song * 4 + (bar % 4).to_u64()]
+    let key = KEYS[(y.floor % 5).to_u64()]
+    // Chords on the 0, 5 and 7 steps are minor, the rest major.
+    let third: f32 = if root == 0.0 || root == 5.0 || root == 7.0 { 3.0 } else { 4.0 }
+    let base = root + key
+    let level = y.level
+    if level >= 2 && level < 5 {
+        let kind = BASS[(y.floor % 2).to_u64() * 16 + at]
+        let up: f32 = if kind == 2 { 12.0 } else if kind == 3 { 7.0 } else { 0.0 }
+        if kind > 0 { y.note(.Triangle, tone(base - 12.0 + up), tone(base - 12.0 + up), 0.13, 0.26, 0.0, 0.0) }
+        if at % 4 == 0 { y.note(.Sine, 150.0, 42.0, 0.11, 0.34, 0.0, 0.0) }
+        if at % 4 == 2 { y.note(.Noise, 9000.0, 8000.0, 0.03, 0.05, 0.3, 0.0) }
+    }
+    if level >= 3 && level < 5 && at % 8 == 4 { y.note(.Noise, 4200.0, 1600.0, 0.10, 0.12, -0.2, 0.0) }
+    let spread: [f32; 4] = [0.0, third, 7.0, 12.0]
+    let busy = level != 2 || at % 2 == 0
+    if busy && (level != 1 || at % 2 == 0) {
+        let pick = if bar % 2 == 0 { at % 4 } else { (at * 3) % 4 }
+        let high: f32 = if level == 5 { 24.0 + (at / 4).to_f32() * 12.0 } else { 24.0 }
+        let hz = tone(base + spread[pick] + std.f32.min(high, 48.0))
+        y.note(.Pulse, hz, hz, 0.09, if level == 1 || level == 5 { 0.12 } else { 0.08 }, if at % 2 == 0 { -0.7 } else { 0.7 }, 0.0)
+    }
+    if level == 4 {
+        let n = LEAD[(bar % 2).to_u64() * 16 + at]
+        if n > 0 { y.note(.Square, tone(key + n.to_f32() + 12.0), tone(key + n.to_f32() + 12.0), 0.16, 0.07, 0.0, 0.0) }
+    }
+    y.step += 1
+}
+
+/// Fills one block for each ear.
+pub fn Synth.render(mut y: Synth, mut left: [f32], mut right: [f32]) {
+    let dt = 1.0 / y.rate
+    let beat = y.rate * 60.0 / (122.0 + 2.0 * std.num.min(y.floor, 16).to_f32()) / 4.0
+    let count = std.num.min(left.len(), right.len())
+    for i in 0..count {
+        if y.level > 0 {
+            if y.until <= 0.0 {
+                y.until += beat
+                y.beat()
+            }
+            y.until -= 1.0
+        }
+        y.gain += std.f32.clamp(y.volume - y.gain, -0.002, 0.002)
+        let l: f32 = 0.0
+        let r: f32 = 0.0
+        for v in mut y.voices {
+            if !v.on { continue }
+            if v.wait > 0.0 {
+                v.wait -= dt
+                continue
+            }
+            let s = sample(mut v, dt)
+            l += s * (1.0 - std.f32.max(v.pan, 0.0))
+            r += s * (1.0 + std.f32.min(v.pan, 0.0))
+        }
+        left[i] = soft(l) * y.gain
+        right[i] = soft(r) * y.gain
+    }
+}
+
+/// Squashes any sum into -1..1 without a hard edge.
+fn soft(x: f32) -> f32 { x * 1.1 / (1.0 + std.f32.abs(x) * 0.6 + x * x * 0.3) }
+
+@inline
+fn sample(mut v: Voice, dt: f32) -> f32 {
+    v.age += dt
+    if v.age >= v.secs {
+        v.on = false
+        return 0.0
+    }
+    v.hz *= v.bend
+    v.phase += v.hz * dt
+    if v.phase >= 1.0 {
+        v.phase -= std.f32.floor(v.phase)
+        if v.wave == .Noise { v.hold = crackle(v.age + v.hold) }
+    }
+    let p = v.phase
+    let w = match v.wave {
+        .Square => if p < 0.5 { 0.8 } else { -0.8 }
+        .Pulse => if p < 0.25 { 1.0 } else { -0.6 }
+        .Triangle => 4.0 * std.f32.abs(p - 0.5) - 1.0
+        .Saw => 1.0 - 2.0 * p
+        .Noise => v.hold
+        .Sine => std.f32.sin(p * std.f32.TAU)
+    }
+    let grain = std.f32.floor(w * 31.0 + 0.5) / 31.0
+    let left = 1.0 - v.age / v.secs
+    let rise = std.f32.min(v.age * 500.0, 1.0)
+    grain * v.vol * left * std.f32.sqrt(left) * rise
+}
+
+/// A repeatable hash of `x` in -1..1, for noise.
+@overflow(wrap)
+fn crackle(x: f32) -> f32 {
+    let h = x.to_bits() * 2654435761
+    h ^= h >> 15
+    h *= 2246822519
+    h ^= h >> 13
+    (h % 2001).to_f32() / 1000.0 - 1.0
+}

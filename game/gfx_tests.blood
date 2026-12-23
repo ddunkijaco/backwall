@@ -1,0 +1,30 @@
+namespace backwall.gfx_tests
+
+test "both eyes agree at screen depth and split the right way elsewhere" {
+    let left = backwall.gfx.Cam { eye: -12.0 }
+    let right = backwall.gfx.Cam { eye: 12.0 }
+    let at_screen = right.see(30.0, 0.0, 110.0).x - left.see(30.0, 0.0, 110.0).x
+    assert std.f32.abs(at_screen) < 0.01
+    // Near things cross over: the right eye sees them further left.
+    assert right.see(30.0, 0.0, 0.0).x < left.see(30.0, 0.0, 0.0).x - 3.0
+    assert right.see(30.0, 0.0, 520.0).x > left.see(30.0, 0.0, 520.0).x + 3.0
+}
+
+test "the paddle's plane does not move when the view sways" {
+    let still = backwall.gfx.Cam {}
+    let swayed = backwall.gfx.Cam { x: 20.0, y: -9.0 }
+    assert std.f32.abs(still.see(50.0, 20.0, 0.0).x - swayed.see(50.0, 20.0, 0.0).x) < 0.01
+    assert std.f32.abs(still.see(50.0, 20.0, 400.0).x - swayed.see(50.0, 20.0, 400.0).x) > 5.0
+}
+
+test "drawing off the edge is clipped" {
+    let px: Vec<u8> = []
+    for _ in 0..86016u64 { px.push(0) }
+    backwall.gfx.line(mut px, -500.0, -90.0, 900.0, 400.0, 3)
+    backwall.gfx.disc(mut px, -4.0, 230.0, 30.0, 5)
+    backwall.gfx.fill(mut px, 300.0, 200.0, 9000.0, 9000.0, 1)
+    backwall.gfx.text(mut px, 370.0, 219.0, "EDGE", 3, 2)
+    let top: u8 = 0
+    for p in px { if p > top { top = p } }
+    assert top == 3
+}

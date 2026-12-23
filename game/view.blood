@@ -1,0 +1,632 @@
+/// Draws a run as one eye sees it. Called once per eye with a different `Cam`.
+namespace backwall.view
+
+const DIM: u8 = 1
+const MID: u8 = 2
+const BRIGHT: u8 = 3
+
+/// Outer cells first, so bricks nearer the middle cover the sides of the ones behind them.
+const COL_ORDER: [u64; 7] = [0, 6, 1, 5, 2, 4, 3]
+const ROW_ORDER: [u64; 5] = [0, 4, 1, 3, 2]
+
+pub fn camera(f: backwall.fx.Fx, time: f32, eye: f32) -> backwall.gfx.Cam {
+    backwall.gfx.Cam {
+        eye
+        x: f.sway_x
+        y: f.sway_y
+        shake_x: std.f32.sin(time * 91.0) * f.shake
+        shake_y: std.f32.cos(time * 77.0) * f.shake
+    }
+}
+
+/// The shaft and everything in it, far to near.
+pub fn court(mut px: [u8], c: backwall.gfx.Cam, s: backwall.sim.Sim, f: backwall.fx.Fx) {
+    shaft(mut px, c, s, f)
+    for b in s.balls {
+        if b.on && b.z > 0.0 { hoop(mut px, c, b.z, if b.hot > 0 { BRIGHT } else { MID }, 1) }
+    }
+    let far: f32 = 9000.0
+    for n in 0..4u64 {
+        let l = 3 - n
+        let z = backwall.chamber.layer_z(l)
+        band(mut px, c, s, f, z, far)
+        layer(mut px, c, s, l)
+        far = z
+    }
+    band(mut px, c, s, f, 0.0, far)
+    if s.phase == .Serve || s.phase == .Rally { timing(mut px, c, s) }
+    nets(mut px, c, s)
+    paddle(mut px, c, s)
+    band(mut px, c, s, f, -190.0, 0.0)
+    pops(mut px, c, f)
+    cracked_glass(mut px, c, f)
+}
+
+/// The shaft's outline at one depth.
+fn hoop(mut px: [u8], c: backwall.gfx.Cam, z: f32, shade: u8, gap: i32) {
+    let a = c.see(-160.0, -90.0, z)
+    let b = c.see(160.0, 90.0, z)
+    backwall.gfx.dashes(mut px, a.x, a.y, b.x, a.y, shade, gap)
+    backwall.gfx.dashes(mut px, a.x, b.y, b.x, b.y, shade, gap)
+    backwall.gfx.dashes(mut px, a.x, a.y, a.x, b.y, shade, gap)
+    backwall.gfx.dashes(mut px, b.x, a.y, b.x, b.y, shade, gap)
+}
+
+fn rail(mut px: [u8], c: backwall.gfx.Cam, x: f32, y: f32, far: f32, shade: u8, gap: i32) {
+    let a = c.see(x, y, -70.0)
+    let b = c.see(x, y, far)
+    backwall.gfx.dashes(mut px, a.x, a.y, b.x, b.y, shade, gap)
+}
+
+fn shaft(mut px: [u8], c: backwall.gfx.Cam, s: backwall.sim.Sim, f: backwall.fx.Fx) {
+    let falling = s.phase == .Fall
+    let open = falling || s.phase == .Breach
+    let end = backwall.sim.DEPTH
+    // While falling, the next floor's back wall rushes up from below.
+    let wall = if falling { end + std.f32.max(backwall.sim.FALL_SECS - s.t, 0.0) * backwall.sim.FALL_SPEED } else { end }
+    let far = if open { 3200.0 } else { end }
+    for k in 0..5u64 {
+        let u = k.to_f32() * 0.25 * 320.0 - 160.0
+        rail(mut px, c, u, -90.0, far, DIM, 3)
+        rail(mut px, c, u, 90.0, far, DIM, 3)
+    }
+    for k in 1..3u64 {
+        let v = k.to_f32() * 60.0 - 90.0
+        rail(mut px, c, -160.0, v, far, DIM, 3)
+        rail(mut px, c, 160.0, v, far, DIM, 3)
+    }
+    // Rings racing past would flicker, so they hold still when the player asks for less motion.
+    let slide = if falling && !f.calm { std.f32.rem_euclid(s.t * backwall.sim.FALL_SPEED, 65.0) } else { 0.0 }
+    let z = 0.0 - slide
+    while z < far {
+        if z > -90.0 {
+            let lit = std.f32.abs(z - f.pulse) < 34.0
+            hoop(mut px, c, z, if lit { BRIGHT } else { DIM }, if lit || z < 400.0 { 1 } else { 2 })
+        }
+        z += if z > 1000.0 { 260.0 } else { 65.0 }
+    }
+    for x in [-160.0f32, 160.0f32] {
+        rail(mut px, c, x, -90.0, far, MID, 1)
+        rail(mut px, c, x, 90.0, far, MID, 1)
+    }
+    if s.phase == .Breach { wall_pieces(mut px, c, s.t) } else { back_wall(mut px, c, s, wall) }
+}
+
+fn back_wall(mut px: [u8], c: backwall.gfx.Cam, s: backwall.sim.Sim, z: f32) {
+    let a = c.see(-160.0, -90.0, z)
+    let b = c.see(160.0, 90.0, z)
+    backwall.gfx.fill(mut px, a.x, a.y, b.x, b.y, 0)
+    for k in 1..8u64 {
+        let u = k.to_f32() * 40.0 - 160.0
+        let p = c.see(u, -90.0, z)
+        backwall.gfx.dashes(mut px, p.x, p.y, p.x, b.y, DIM, 2)
+    }
+    for k in 1..5u64 {
+        let p = c.see(-160.0, k.to_f32() * 36.0 - 90.0, z)
+        backwall.gfx.dashes(mut px, p.x, p.y, b.x, p.y, DIM, 2)
+    }
+    backwall.gfx.box(mut px, a.x, a.y, b.x, b.y, MID)
+    if s.phase == .Fall || s.core.max == 0 { return }
+    // Cracks spread across the wall as the core weakens.
+    let count = (s.core.max - s.core.hp) * 11 / s.core.max
+    for n in 0..count {
+        let t = n.to_f32() * 2.4
+        let reach = 60.0 + 14.0 * std.f32.abs(std.f32.sin(n.to_f32() * 3.7)) * 4.0
+        let from = c.see(s.core.x + std.f32.cos(t) * 24.0, s.core.y + std.f32.sin(t) * 24.0, z)
+        let mid = c.see(std.f32.clamp(s.core.x + std.f32.cos(t + 0.3) * reach * 0.6, -160.0, 160.0), std.f32.clamp(s.core.y + std.f32.sin(t + 0.3) * reach * 0.5, -90.0, 90.0), z)
+        let to = c.see(std.f32.clamp(s.core.x + std.f32.cos(t) * reach, -160.0, 160.0), std.f32.clamp(s.core.y + std.f32.sin(t) * reach, -90.0, 90.0), z)
+        backwall.gfx.line(mut px, from.x, from.y, mid.x, mid.y, MID)
+        backwall.gfx.line(mut px, mid.x, mid.y, to.x, to.y, MID)
+    }
+}
+
+/// The back wall in eight pieces, blown toward the player.
+fn wall_pieces(mut px: [u8], c: backwall.gfx.Cam, t: f32) {
+    for n in 0..8u64 {
+        let u = (n % 4).to_f32() * 80.0 - 120.0
+        let v = (n / 4).to_f32() * 90.0 - 45.0
+        let k = n.to_f32()
+        let z = 520.0 - t * (380.0 + 70.0 * std.f32.sin(k * 2.3))
+        let x = u * (1.0 + t * 1.5)
+        let y = v * (1.0 + t * 1.7) + t * t * 60.0
+        let w = 38.0 * std.f32.abs(std.f32.cos(t * (2.0 + k * 0.4)))
+        let h = 42.0 * std.f32.abs(std.f32.cos(t * (1.4 + k * 0.3)))
+        if z < -120.0 { continue }
+        let a = c.see(x - w, y - h, z)
+        let b = c.see(x + w, y + h, z)
+        backwall.gfx.fill(mut px, a.x, a.y, b.x, b.y, 1)
+        backwall.gfx.box(mut px, a.x, a.y, b.x, b.y, MID)
+    }
+}
+
+/// A box with a lit front and whichever sides this eye can see.
+fn block(mut px: [u8], c: backwall.gfx.Cam, x: f32, y: f32, z: f32, hx: f32, hy: f32, hz: f32, face: u32, edge: u8) {
+    let a = c.see(x - hx, y - hy, z - hz)
+    let b = c.see(x + hx, y + hy, z - hz)
+    let p = c.see(x - hx, y - hy, z + hz)
+    let q = c.see(x + hx, y + hy, z + hz)
+    if q.x > b.x {
+        backwall.gfx.slab_x(mut px, b.x, a.y, b.y, q.x, p.y, q.y, 1)
+        backwall.gfx.line(mut px, b.x, a.y, q.x, p.y, DIM)
+        backwall.gfx.line(mut px, b.x, b.y, q.x, q.y, DIM)
+        backwall.gfx.line(mut px, q.x, p.y, q.x, q.y, DIM)
+    }
+    if p.x < a.x {
+        backwall.gfx.slab_x(mut px, p.x, p.y, q.y, a.x, a.y, b.y, 1)
+        backwall.gfx.line(mut px, a.x, a.y, p.x, p.y, DIM)
+        backwall.gfx.line(mut px, a.x, b.y, p.x, q.y, DIM)
+        backwall.gfx.line(mut px, p.x, p.y, p.x, q.y, DIM)
+    }
+    if q.y > b.y { backwall.gfx.slab_y(mut px, b.y, a.x, b.x, q.y, p.x, q.x, 1) }
+    if p.y < a.y { backwall.gfx.slab_y(mut px, p.y, p.x, q.x, a.y, a.x, b.x, 1) }
+    backwall.gfx.fill(mut px, a.x, a.y, b.x, b.y, face)
+    backwall.gfx.box(mut px, a.x, a.y, b.x, b.y, edge)
+}
+
+fn layer(mut px: [u8], c: backwall.gfx.Cam, s: backwall.sim.Sim, l: u64) {
+    for r in ROW_ORDER {
+        for col in COL_ORDER {
+            let i = l * backwall.chamber.PER_LAYER + r * backwall.chamber.COLS + col
+            if s.cells[i] != 0 { brick(mut px, c, s, i, l) }
+        }
+    }
+}
+
+fn brick(mut px: [u8], c: backwall.gfx.Cam, s: backwall.sim.Sim, i: u64, l: u64) {
+    let kind = s.cells[i]
+    let (x, y, z) = backwall.chamber.cell_center(s, i)
+    let near = l < 2
+    let edge: u8 = if near { BRIGHT } else { MID }
+    let aiming = s.turret == i.to_u32()
+    let face: u32 = if s.flash[i] > 0.0 { 6 } else if kind == 3 { 4 } else if kind == 2 { 3 } else if near { 2 } else { 1 }
+    block(mut px, c, x, y, z, backwall.chamber.BRICK_X, backwall.chamber.BRICK_Y, backwall.chamber.BRICK_Z, face, edge)
+    if s.flash[i] > 0.0 { return }
+    let m = c.see(x, y, z - backwall.chamber.BRICK_Z)
+    let w = 20.0 * m.k
+    let h = 15.0 * m.k
+    match kind {
+        2 => {
+            if s.hp[i] > 1 {
+                backwall.gfx.box(mut px, m.x - w * 0.55, m.y - h * 0.5, m.x + w * 0.55, m.y + h * 0.5, edge)
+            } else {
+                backwall.gfx.line(mut px, m.x - w * 0.8, m.y - h * 0.7, m.x, m.y + h * 0.2, 0)
+                backwall.gfx.line(mut px, m.x, m.y + h * 0.2, m.x + w * 0.7, m.y - h * 0.3, 0)
+                backwall.gfx.line(mut px, m.x, m.y + h * 0.2, m.x - w * 0.1, m.y + h * 0.9, 0)
+            }
+        }
+        3 => {
+            backwall.gfx.line(mut px, m.x - w * 0.7, m.y - h * 0.6, m.x + w * 0.7, m.y + h * 0.6, DIM)
+            backwall.gfx.line(mut px, m.x - w * 0.7, m.y + h * 0.6, m.x + w * 0.7, m.y - h * 0.6, DIM)
+        }
+        4 => {
+            backwall.gfx.disc(mut px, m.x, m.y + 1.0, h * 0.62, if s.fuse[i] > 0 { 6 } else { 0 })
+            backwall.gfx.ring(mut px, m.x, m.y + 1.0, h * 0.62, h * 0.62, 0.0, 10, BRIGHT)
+            backwall.gfx.line(mut px, m.x + h * 0.3, m.y - h * 0.4, m.x + h * 0.7, m.y - h * 0.9, BRIGHT)
+        }
+        5 => {
+            backwall.gfx.ring(mut px, m.x, m.y, w * 0.5, h * 0.75, 0.0, 4, BRIGHT)
+            backwall.gfx.disc(mut px, m.x, m.y, h * 0.28, 6)
+        }
+        6 => {
+            backwall.gfx.disc(mut px, m.x, m.y, h * 0.75, if aiming { 6 } else { 0 })
+            backwall.gfx.ring(mut px, m.x, m.y, h * 0.75, h * 0.75, 0.0, 10, BRIGHT)
+            let ex = std.f32.clamp((s.pad.x - x) * 0.01, -1.5, 1.5)
+            let ey = std.f32.clamp((s.pad.y - y) * 0.01, -1.5, 1.5)
+            backwall.gfx.disc(mut px, m.x + ex, m.y + ey, h * 0.28, if aiming { 0 } else { 6 })
+        }
+        _ => {}
+    }
+}
+
+/// Everything that moves freely with a depth in (near, far].
+fn band(mut px: [u8], c: backwall.gfx.Cam, s: backwall.sim.Sim, f: backwall.fx.Fx, near: f32, far: f32) {
+    if s.core.hp > 0 && s.phase != .Fall && s.core.z > near && s.core.z <= far { core(mut px, c, s) }
+    if s.core.hp > 0 && s.phase != .Fall {
+        for n in 0..s.guards.to_u64() {
+            let (x, y, z) = s.guard_at(n)
+            if s.guard_hp[n] > 0 && z > near && z <= far {
+                block(mut px, c, x, y, z, 14.0, 14.0, 8.0, if s.guard_hp[n] > 1 { 3 } else { 1 }, BRIGHT)
+            }
+        }
+    }
+    for p in s.pickups { if p.on && p.z > near && p.z <= far { pickup(mut px, c, s, p) } }
+    for r in f.ripples {
+        if r.life <= 0.0 || r.z <= near || r.z > far { continue }
+        let m = c.see(r.x, r.y, r.z)
+        let grow = 1.0 - r.life / 0.35
+        let w = r.r * m.k * (0.25 + grow * 0.75)
+        backwall.gfx.ring(mut px, m.x, m.y, w, w * 0.8, 0.0, 18, if grow < 0.35 { BRIGHT } else if grow < 0.7 { MID } else { DIM })
+    }
+    for p in f.sparks { if p.life > 0.0 && p.z > near && p.z <= far { spark(mut px, c, p) } }
+    for b in s.bolts { if b.on && b.z > near && b.z <= far { bolt(mut px, c, s, b) } }
+    for b in s.balls { if b.on && b.z > near && b.z <= far { ball(mut px, c, b) } }
+}
+
+fn core(mut px: [u8], c: backwall.gfx.Cam, s: backwall.sim.Sim) {
+    let o = s.core
+    let m = c.see(o.x, o.y, o.z)
+    let beat = 1.0 + 0.06 * std.f32.sin(s.time * 5.0)
+    let r = o.r * m.k * beat
+    let struck = o.hurt > 0.0
+    let aiming = s.turret == backwall.sim.CORE_AIMS
+    backwall.gfx.disc(mut px, m.x, m.y, r + 2.0, 0)
+    backwall.gfx.disc(mut px, m.x, m.y, r, if struck { 6 } else { 3 })
+    backwall.gfx.ring(mut px, m.x, m.y, r, r, 0.0, 18, BRIGHT)
+    // It watches the ball.
+    let look = s.balls[0]
+    let ex = std.f32.clamp((look.x - o.x) * 0.02, -3.0, 3.0)
+    let ey = std.f32.clamp((look.y - o.y) * 0.02, -2.0, 2.0)
+    if !struck {
+        backwall.gfx.disc(mut px, m.x + ex, m.y + ey, r * 0.55, 0)
+        backwall.gfx.disc(mut px, m.x + ex * 1.6, m.y + ey * 1.6, r * (if aiming { 0.5 } else { 0.3 }), 6)
+    }
+    // One tick round the rim per point of health left.
+    for n in 0..o.hp {
+        let a = n.to_f32() * std.f32.TAU / o.max.to_f32() - std.f32.HALF_PI
+        let x = m.x + std.f32.cos(a) * (r + 4.0)
+        let y = m.y + std.f32.sin(a) * (r + 4.0)
+        backwall.gfx.fill(mut px, x - 0.5, y - 0.5, x + 0.5, y + 0.5, 6)
+    }
+}
+
+fn ball(mut px: [u8], c: backwall.gfx.Cam, b: backwall.sim.Ball) {
+    let m = c.see(b.x, b.y, b.z)
+    let r = std.f32.max(backwall.sim.BALL_R * m.k, 2.5)
+    backwall.gfx.disc(mut px, m.x, m.y, r + 1.6, 0)
+    backwall.gfx.disc(mut px, m.x, m.y, r, 4)
+    backwall.gfx.disc(mut px, m.x - r * 0.12, m.y - r * 0.15, r * 0.82, 6)
+    if b.hot > 0 { backwall.gfx.ring(mut px, m.x, m.y, r + 3.0, r + 3.0, b.z * 0.03, 6, BRIGHT) }
+}
+
+fn bolt(mut px: [u8], c: backwall.gfx.Cam, s: backwall.sim.Sim, b: backwall.sim.Bolt) {
+    let m = c.see(b.x, b.y, b.z)
+    let r = 9.0 * m.k
+    let turn = s.time * 9.0
+    backwall.gfx.disc(mut px, m.x, m.y, r * 0.8, 0)
+    backwall.gfx.ring(mut px, m.x, m.y, r, r, turn, 3, BRIGHT)
+    backwall.gfx.ring(mut px, m.x, m.y, r, r, turn + 1.047, 3, if b.friendly { BRIGHT } else { MID })
+}
+
+fn spark(mut px: [u8], c: backwall.gfx.Cam, p: backwall.fx.Spark) {
+    let left = p.life / p.max
+    let m = c.see(p.x, p.y, p.z)
+    if p.size > 0.0 {
+        backwall.gfx.disc(mut px, m.x, m.y, p.size * m.k * left, if left > 0.6 { 4 } else { 2 })
+        return
+    }
+    let t = c.see(p.x - p.vx * 0.022, p.y - p.vy * 0.022, p.z - p.vz * 0.022)
+    backwall.gfx.line(mut px, m.x, m.y, t.x, t.y, if left > 0.5 { BRIGHT } else if left > 0.2 { MID } else { DIM })
+}
+
+pub fn gift_letter(g: backwall.sim.Gift) -> view str {
+    match g {
+        .Multi => "3"
+        .Wide => "W"
+        .Slow => "S"
+        .Net => "N"
+        .Fire => "F"
+        _ => "*"
+    }
+}
+
+fn pickup(mut px: [u8], c: backwall.gfx.Cam, s: backwall.sim.Sim, p: backwall.sim.Pickup) {
+    let m = c.see(p.x, p.y, p.z)
+    match p.gift {
+        .Shard => {
+            let r = 9.0 * m.k
+            let w = r * std.f32.abs(std.f32.cos(s.time * 4.0 + p.x))
+            backwall.gfx.ring(mut px, m.x, m.y, w + 1.0, r, 0.0, 4, if p.z < 500.0 { BRIGHT } else { MID })
+        }
+        .PerkCard => {
+            let a = c.see(p.x - 62.0, p.y - 50.0, p.z)
+            let b = c.see(p.x + 62.0, p.y + 50.0, p.z)
+            backwall.gfx.fill(mut px, a.x, a.y, b.x, b.y, 1)
+            backwall.gfx.box(mut px, a.x, a.y, b.x, b.y, BRIGHT)
+            backwall.gfx.box(mut px, a.x + 4.0 * m.k, a.y + 4.0 * m.k, b.x - 4.0 * m.k, b.y - 4.0 * m.k, MID)
+        }
+        _ => {
+            let r = 13.0 * m.k
+            backwall.gfx.disc(mut px, m.x, m.y, r, 0)
+            backwall.gfx.ring(mut px, m.x, m.y, r, r, 0.0, 12, BRIGHT)
+            backwall.gfx.ring(mut px, m.x, m.y, r + 2.0, r + 2.0, s.time * 3.0, 4, MID)
+            backwall.gfx.text(mut px, m.x - 2.0, m.y - 3.0, gift_letter(p.gift), 1, BRIGHT)
+        }
+    }
+}
+
+/// Four corner marks that close on the spot where the ball will land and meet the paddle's size
+/// just as it arrives. Swing when they turn bright.
+fn timing(mut px: [u8], c: backwall.gfx.Cam, s: backwall.sim.Sim) {
+    let (tx, ty, secs) = s.incoming()
+    // Deeper floors give less warning.
+    if secs > std.f32.max(0.74 - 0.03 * s.floor.to_f32(), 0.36) { return }
+    let (hw, hh) = s.paddle_size()
+    let k = 1.0 + secs * 1.8
+    let live = secs < s.swing_window()
+    let shade: u8 = if live { BRIGHT } else { MID }
+    let m = c.see(tx, ty, 0.0)
+    let w = hw * k
+    let h = hh * k
+    for sx in [-1.0f32, 1.0f32] {
+        for sy in [-1.0f32, 1.0f32] {
+            let x = m.x + sx * w
+            let y = m.y + sy * h
+            backwall.gfx.line(mut px, x, y, x - sx * 9.0, y, shade)
+            backwall.gfx.line(mut px, x, y, x, y - sy * 9.0, shade)
+        }
+    }
+    backwall.gfx.line(mut px, m.x - 2.0, m.y, m.x + 2.0, m.y, shade)
+    backwall.gfx.line(mut px, m.x, m.y - 2.0, m.x, m.y + 2.0, shade)
+}
+
+fn nets(mut px: [u8], c: backwall.gfx.Cam, s: backwall.sim.Sim) {
+    if s.nets == 0 { return }
+    for k in 1..12u64 {
+        let x = k.to_f32() * 26.7 - 160.0
+        let a = c.see(x, -90.0, -8.0)
+        let b = c.see(x, 90.0, -8.0)
+        backwall.gfx.dashes(mut px, a.x, a.y, b.x, b.y, DIM, 5)
+    }
+    for k in 1..7u64 {
+        let y = k.to_f32() * 25.7 - 90.0
+        let a = c.see(-160.0, y, -8.0)
+        let b = c.see(160.0, y, -8.0)
+        backwall.gfx.dashes(mut px, a.x, a.y, b.x, b.y, DIM, 5)
+    }
+}
+
+fn paddle(mut px: [u8], c: backwall.gfx.Cam, s: backwall.sim.Sim) {
+    let p = s.pad
+    let (hw, hh) = s.paddle_size()
+    // A swing punches the paddle forward into the shaft and back.
+    let punch = if p.swing < 0.16 { std.f32.sin(p.swing / 0.16 * std.f32.PI) * 46.0 } else { 0.0 }
+    let a = c.see(p.x - hw, p.y - hh, punch)
+    let b = c.see(p.x + hw, p.y + hh, punch)
+    let jammed = p.jam > 0.0
+    let shade: u8 = if jammed { MID } else { BRIGHT }
+    let x = a.x
+    // A see-through mesh, so the ball is never hidden behind it.
+    let y0 = a.y
+    while y0 < b.y {
+        backwall.gfx.dashes(mut px, x + 2.0, y0 + 2.0, b.x - 2.0, y0 + 2.0, DIM, 4)
+        y0 += 4.0
+    }
+    if punch > 0.0 {
+        let back = c.see(p.x - hw, p.y - hh, 0.0)
+        let edge = c.see(p.x + hw, p.y + hh, 0.0)
+        backwall.gfx.box(mut px, back.x, back.y, edge.x, edge.y, DIM)
+    }
+    let cut: f32 = 5.0
+    backwall.gfx.line(mut px, a.x + cut, a.y, b.x - cut, a.y, shade)
+    backwall.gfx.line(mut px, a.x + cut, b.y, b.x - cut, b.y, shade)
+    backwall.gfx.line(mut px, a.x, a.y + cut, a.x, b.y - cut, shade)
+    backwall.gfx.line(mut px, b.x, a.y + cut, b.x, b.y - cut, shade)
+    backwall.gfx.line(mut px, a.x, a.y + cut, a.x + cut, a.y, shade)
+    backwall.gfx.line(mut px, b.x - cut, a.y, b.x, a.y + cut, shade)
+    backwall.gfx.line(mut px, a.x, b.y - cut, a.x + cut, b.y, shade)
+    backwall.gfx.line(mut px, b.x - cut, b.y, b.x, b.y - cut, shade)
+    backwall.gfx.box(mut px, a.x + 2.0, a.y + 2.0, b.x - 2.0, b.y - 2.0, if s.fire > 0.0 { BRIGHT } else { MID })
+    if jammed {
+        backwall.gfx.line(mut px, a.x, a.y, b.x, b.y, MID)
+        backwall.gfx.line(mut px, a.x, b.y, b.x, a.y, MID)
+    }
+    let m = c.see(p.x, p.y, punch)
+    backwall.gfx.line(mut px, m.x - 4.0, m.y, m.x + 4.0, m.y, MID)
+    backwall.gfx.line(mut px, m.x, m.y - 3.0, m.x, m.y + 3.0, MID)
+}
+
+pub fn gift_name(n: u32) -> view str {
+    match n {
+        0 => "TRIPLE BALL"
+        1 => "WIDE PADDLE"
+        2 => "SLOW BALL"
+        3 => "NET"
+        _ => "FIREBALL"
+    }
+}
+
+fn pops(mut px: [u8], c: backwall.gfx.Cam, f: backwall.fx.Fx) {
+    for p in f.pops {
+        if p.life <= 0.0 { continue }
+        let shade: u8 = if p.life > 0.35 { BRIGHT } else { MID }
+        let m = c.see(p.x, p.y, p.z)
+        let x = std.f32.clamp(m.x, 50.0, 334.0)
+        let y = std.f32.clamp(m.y, 26.0, 190.0)
+        match p.word {
+            .Points => { backwall.gfx.label(mut px, m.x, m.y, "${p.n}", 1, shade) }
+            // Below the action, so the words never hide the ball.
+            .Smash => { backwall.gfx.label(mut px, 192.0, 193.0, "SMASH", 1, shade) }
+            .Perfect => { backwall.gfx.label(mut px, 192.0, 190.0, "PERFECT!", 2, shade) }
+            .Early => { backwall.gfx.label(mut px, x, y, "TOO EARLY", 1, shade) }
+            .Jammed => { backwall.gfx.label(mut px, x, y, "JAMMED", 1, shade) }
+            .Saved => { backwall.gfx.label(mut px, x, y, "SAVED", 2, shade) }
+            .Deflect => { backwall.gfx.label(mut px, x, y, "DEFLECT", 1, shade) }
+            .Gift => { backwall.gfx.label(mut px, x, y, gift_name(p.n), 1, shade) }
+            .Perk => { backwall.gfx.label(mut px, 192.0, y + 34.0, backwall.perk.from_index(p.n).name(), 2, shade) }
+        }
+    }
+}
+
+/// A star of cracks on the glass where a ball got past the paddle.
+fn cracked_glass(mut px: [u8], c: backwall.gfx.Cam, f: backwall.fx.Fx) {
+    if f.crack <= 0.0 { return }
+    let m = c.see(f.crack_x, f.crack_y, -40.0)
+    let shade: u8 = if f.crack > 0.5 { BRIGHT } else if f.crack > 0.2 { MID } else { DIM }
+    for n in 0..9u64 {
+        let a = n.to_f32() * 0.698 + 0.2
+        let r = 22.0 + 16.0 * std.f32.abs(std.f32.sin(n.to_f32() * 5.1))
+        let x = m.x + std.f32.cos(a + 0.18) * r * 0.5
+        let y = m.y + std.f32.sin(a + 0.18) * r * 0.5
+        backwall.gfx.line(mut px, m.x, m.y, x, y, shade)
+        backwall.gfx.line(mut px, x, y, m.x + std.f32.cos(a) * r, m.y + std.f32.sin(a) * r, shade)
+    }
+}
+
+// ---- readouts and screens -----------------------------------------------------------------------
+
+/// Shifts flat text for one eye so it floats at depth `z`.
+fn float(c: backwall.gfx.Cam, z: f32) -> f32 { c.eye * (backwall.gfx.scale(110.0) - backwall.gfx.scale(z)) }
+
+pub fn readouts(mut px: [u8], c: backwall.gfx.Cam, s: backwall.sim.Sim, f: backwall.fx.Fx, best: u32) {
+    let d = float(c, 60.0)
+    backwall.gfx.plate(mut px, 8.0 + d, 5.0, "${s.score}", 2, BRIGHT)
+    let high = "BEST ${std.num.max(best, s.score)}"
+    backwall.gfx.plate(mut px, 192.0 - backwall.gfx.text_width(high, 1) / 2.0 + d, 7.0, high, 1, MID)
+    let times = "X${s.mult}"
+    let size: i32 = if f.bump > 0.0 { 3 } else { 2 }
+    backwall.gfx.plate(mut px, 376.0 - backwall.gfx.text_width(times, size) + d, 5.0, times, size, if s.mult > 1 { BRIGHT } else { MID })
+    let where = "FLOOR ${s.floor}"
+    backwall.gfx.plate(mut px, 8.0 + d, 211.0, where, 1, MID)
+    let spare = std.num.min(s.lives, 9)
+    backwall.gfx.fill(mut px, 377.0 - spare.to_f32() * 11.0 + d, 208.0, 379.0 + d, 220.0, 0)
+    for n in 0..spare {
+        backwall.gfx.disc(mut px, 372.0 - n.to_f32() * 11.0 + d, 214.0, 3.5, 6)
+    }
+    let x: f32 = 92.0 + d
+    if s.pad.wide > 0.0 { x = gauge(mut px, x, "WIDE", s.pad.wide / backwall.sim.WIDE_SECS) }
+    if s.slow > 0.0 { x = gauge(mut px, x, "SLOW", s.slow / backwall.sim.SLOW_SECS) }
+    if s.fire > 0.0 { x = gauge(mut px, x, "FIRE", s.fire / backwall.sim.FIRE_SECS) }
+    if s.nets > 0 { backwall.gfx.plate(mut px, x, 211.0, "NET ${s.nets}", 1, BRIGHT) }
+}
+
+fn gauge(mut px: [u8], x: f32, name: str, left: f32) -> f32 {
+    backwall.gfx.plate(mut px, x, 211.0, name, 1, BRIGHT)
+    backwall.gfx.fill(mut px, x, 220.0, x + 23.0 * std.f32.clamp(left, 0.0, 1.0), 221.0, 4)
+    x + 34.0
+}
+
+/// How the player is holding the game, for the words on screen.
+@repr(C, u32) @derive(Copy, Eq)
+pub enum Device { Keys, Touch, Pad }
+
+fn swing_word(d: Device) -> view str {
+    match d {
+        .Keys => "SPACE"
+        .Touch => "TAP"
+        .Pad => "A"
+    }
+}
+
+/// Words over the court: the floor's name, first-floor coaching and the perk choice.
+pub fn coaching(mut px: [u8], c: backwall.gfx.Cam, s: backwall.sim.Sim, d: Device) {
+    let z = float(c, 40.0)
+    if s.phase == .Serve {
+        let rise = std.f32.min(s.t * 5.0, 1.0)
+        let deep = float(c, 420.0 - 380.0 * rise)
+        backwall.gfx.label(mut px, 192.0 + deep, 27.0, "FLOOR ${s.floor}", 2, BRIGHT)
+        backwall.gfx.label(mut px, 192.0 + deep, 45.0, backwall.chamber.layout_name(s.layout), 1, MID)
+        backwall.gfx.label(mut px, 192.0 + z, 166.0, "${swing_word(d)} TO SERVE", 1, BRIGHT)
+        if s.floor == 1 && s.score == 0 {
+            let how = match d {
+                .Keys => "MOVE: ARROWS OR MOUSE"
+                .Touch => "MOVE: DRAG ANYWHERE"
+                .Pad => "MOVE: STICK"
+            }
+            backwall.gfx.label(mut px, 192.0 + z, 180.0, how, 1, MID)
+        }
+        return
+    }
+    if s.phase == .Rally && s.floor == 1 && s.smashes < 2 {
+        let coming = s.balls[0].on && s.balls[0].dir < 0.0
+        if coming && s.balls[0].z / s.speed() < s.swing_window() {
+            backwall.gfx.label(mut px, 192.0 + z, 176.0, "NOW!", 2, BRIGHT)
+        } else {
+            backwall.gfx.label(mut px, 192.0 + z, 180.0, "${swing_word(d)} AS THE BALL LANDS TO SMASH", 1, MID)
+        }
+        return
+    }
+    if s.phase == .Fall && s.t < 3.5 {
+        if s.t > 0.5 { choices(mut px, z, s) }
+    }
+}
+
+fn choices(mut px: [u8], d: f32, s: backwall.sim.Sim) {
+    backwall.gfx.label(mut px, 192.0 + d, 30.0, "STEER TO A SIDE", 1, MID)
+    for p in s.pickups {
+        if !p.on || p.gift != .PerkCard { continue }
+        let mine = (p.x > 0.0) == (s.pad.x > 0.0)
+        let x = 192.0 + d + (if p.x > 0.0 { 92.0 } else { -92.0 })
+        let perk = backwall.perk.from_index(p.perk)
+        backwall.gfx.label(mut px, x, 44.0, perk.name(), if mine { 2 } else { 1 }, if mine { BRIGHT } else { MID })
+        backwall.gfx.label(mut px, x, if mine { 62.0 } else { 56.0 }, perk.note(), 1, if mine { BRIGHT } else { MID })
+    }
+}
+
+/// The big title, stacked in depth.
+pub fn wordmark(mut px: [u8], c: backwall.gfx.Cam, y: f32, time: f32, calm: bool) {
+    let words = "BACKWALL"
+    let x = 192.0 - backwall.gfx.text_width(words, 6) / 2.0
+    let lean_x = if calm { 0.6 } else { std.f32.sin(time * 0.7) }
+    let lean_y = if calm { 0.8 } else { 0.6 + 0.4 * std.f32.cos(time * 0.9) }
+    for n in 0..9u64 {
+        let k = 8.0 - n.to_f32()
+        let z = 60.0 + k * 34.0
+        let shade: u8 = if n == 8 { BRIGHT } else if n == 7 { 0 } else { DIM }
+        backwall.gfx.text(mut px, x + float(c, z) + lean_x * k * 1.6, y + lean_y * k * 1.3, words, 6, shade)
+    }
+}
+
+pub fn boot(mut px: [u8], c: backwall.gfx.Cam, t: f32) {
+    // Two frames that slide together, one of them deeper than the other.
+    let open = std.f32.max(1.0 - t * 1.4, 0.0)
+    for n in 0..5u64 {
+        let k = n.to_f32()
+        let d = float(c, 40.0 + k * 110.0)
+        let w = 170.0 - k * 26.0 + open * 60.0 * k
+        let h = 96.0 - k * 15.0 + open * 34.0 * k
+        backwall.gfx.box(mut px, 192.0 - w + d, 112.0 - h, 192.0 + w + d, 112.0 + h, if n == 0 { MID } else { DIM })
+    }
+    if t > 0.5 { backwall.gfx.label(mut px, 192.0 + float(c, 20.0), 100.0, "WRITTEN IN", 1, MID) }
+    if t > 0.7 { backwall.gfx.label(mut px, 192.0 + float(c, 20.0), 112.0, "BLOOD", 3, BRIGHT) }
+}
+
+pub fn title(mut px: [u8], c: backwall.gfx.Cam, time: f32, best: u32, d: Device, calm: bool) {
+    backwall.gfx.dim(mut px)
+    wordmark(mut px, c, 34.0, time, calm)
+    let z = float(c, 30.0)
+    backwall.gfx.label(mut px, 192.0 + z, 98.0, "BREAK THE CORE. FALL THROUGH. GO DEEPER.", 1, MID)
+    if calm || std.f32.rem_euclid(time, 1.2) < 0.85 {
+        let go = match d {
+            .Keys => "PRESS SPACE OR CLICK"
+            .Touch => "TAP TO PLAY"
+            .Pad => "PRESS A"
+        }
+        backwall.gfx.label(mut px, 192.0 + z, 118.0, go, 2, BRIGHT)
+    }
+    let move_how = match d {
+        .Keys => "MOVE    ARROWS / WASD / MOUSE"
+        .Touch => "MOVE    DRAG ANYWHERE"
+        .Pad => "MOVE    STICK / D-PAD"
+    }
+    let swing_how = match d {
+        .Keys => "SWING   SPACE / CLICK"
+        .Touch => "SWING   TAP / SECOND FINGER"
+        .Pad => "SWING   A"
+    }
+    for row in 0..3u64 {
+        let words: view str = if row == 0 { move_how } else if row == 1 { swing_how } else { "HIT OFF CENTRE TO AIM THE BALL" }
+        backwall.gfx.label(mut px, 192.0 + z, 148.0 + row.to_f32() * 12.0, words, 1, MID)
+    }
+    if best > 0 { backwall.gfx.label(mut px, 192.0 + z, 194.0, "BEST ${best}", 1, BRIGHT) }
+}
+
+pub fn over(mut px: [u8], c: backwall.gfx.Cam, s: backwall.sim.Sim, best: u32, record: bool, d: Device) {
+    backwall.gfx.dim(mut px)
+    let z = float(c, 30.0)
+    let deep = float(c, 40.0 + 300.0 * std.f32.max(1.0 - s.t * 3.0, 0.0))
+    backwall.gfx.label(mut px, 192.0 + deep, 36.0, "GAME OVER", 4, BRIGHT)
+    backwall.gfx.fill(mut px, 106.0 + z, 74.0, 278.0 + z, 152.0, 0)
+    backwall.gfx.box(mut px, 106.0 + z, 74.0, 278.0 + z, 152.0, MID)
+    backwall.gfx.label(mut px, 192.0 + z, 80.0, "${s.score}", 3, BRIGHT)
+    if record { backwall.gfx.label(mut px, 192.0 + z, 108.0, "NEW BEST!", 1, BRIGHT) } else { backwall.gfx.label(mut px, 192.0 + z, 108.0, "BEST ${best}", 1, MID) }
+    backwall.gfx.label(mut px, 192.0 + z, 128.0, "FLOOR ${s.floor}   SMASHES ${s.smashes}", 1, MID)
+    backwall.gfx.label(mut px, 192.0 + z, 140.0, "BRICKS ${s.bricks}   TOP X${s.best_mult}", 1, MID)
+    if s.t > 0.7 { backwall.gfx.label(mut px, 192.0 + z, 168.0, "${swing_word(d)} TO GO AGAIN", 2, BRIGHT) }
+}
+
+pub fn paused(mut px: [u8], c: backwall.gfx.Cam, d: Device) {
+    backwall.gfx.dim(mut px)
+    let z = float(c, 30.0)
+    backwall.gfx.label(mut px, 192.0 + z, 86.0, "PAUSED", 4, BRIGHT)
+    backwall.gfx.label(mut px, 192.0 + z, 128.0, "${swing_word(d)} TO CARRY ON", 1, MID)
+}

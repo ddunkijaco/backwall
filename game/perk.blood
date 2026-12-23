@@ -1,0 +1,70 @@
+/// Upgrades taken on the way down between floors. They last the whole run and most of them stack.
+namespace backwall.perk
+
+@repr(C, u32) @derive(Copy, Eq)
+pub enum Perk { Grip, Heavy, Reach, Twin, Steer, Spare, Demolition, Net, Greed, Lucky, Clockwork }
+
+pub const COUNT: u32 = 11
+
+const ALL: [Perk; 11] = [.Grip, .Heavy, .Reach, .Twin, .Steer, .Spare, .Demolition, .Net, .Greed, .Lucky, .Clockwork]
+
+pub fn from_index(n: u32) -> Perk { ALL[n.to_u64()] }
+
+pub fn Perk.index(p: Perk) -> u64 {
+    match p {
+        .Grip => 0
+        .Heavy => 1
+        .Reach => 2
+        .Twin => 3
+        .Steer => 4
+        .Spare => 5
+        .Demolition => 6
+        .Net => 7
+        .Greed => 8
+        .Lucky => 9
+        .Clockwork => 10
+    }
+}
+
+pub fn Perk.name(p: Perk) -> view str {
+    match p {
+        .Grip => "BIG PADDLE"
+        .Heavy => "HEAVY BALL"
+        .Reach => "LONG SWING"
+        .Twin => "TWIN SERVE"
+        .Steer => "STEER"
+        .Spare => "SPARE BALL"
+        .Demolition => "DEMOLITION"
+        .Net => "SAFETY NET"
+        .Greed => "GREED"
+        .Lucky => "LUCKY"
+        .Clockwork => "CLOCKWORK"
+    }
+}
+
+/// One short line for the card.
+pub fn Perk.note(p: Perk) -> view str {
+    match p {
+        .Grip => "15% WIDER"
+        .Heavy => "PLOUGH +2"
+        .Reach => "EASIER SMASH"
+        .Twin => "2 BALLS A SERVE"
+        .Steer => "PULL THE BALL"
+        .Spare => "+1 BALL"
+        .Demolition => "SMASH EXPLODES"
+        .Net => "1 SAVE A FLOOR"
+        .Greed => "+25% SCORE"
+        .Lucky => "MORE GIFTS"
+        .Clockwork => "SLOWER NEAR YOU"
+    }
+}
+
+/// How many times it can be taken.
+pub fn Perk.limit(p: Perk) -> u32 {
+    match p {
+        .Twin | .Demolition => 1
+        .Clockwork | .Net | .Lucky => 2
+        .Spare => 99
+        _ => 3
+    }
+}

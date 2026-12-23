@@ -1,0 +1,194 @@
+/// Sparks, score pops, ripples and shakes. They watch the run's events and never affect it.
+namespace backwall.fx
+
+const SPARKS: u64 = 160
+
+/// A streak along its velocity, or a fading ball of radius `size`.
+@repr(C) @derive(Copy)
+pub struct Spark {
+    pub life: f32 = 0.0
+    pub max: f32 = 1.0
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub z: f32 = 0.0
+    pub vx: f32 = 0.0
+    pub vy: f32 = 0.0
+    pub vz: f32 = 0.0
+    pub size: f32 = 0.0
+}
+
+@repr(C, u32) @derive(Copy, Eq)
+pub enum Word { Points, Smash, Perfect, Early, Jammed, Saved, Gift, Perk, Deflect }
+
+@repr(C) @derive(Copy)
+pub struct Pop {
+    pub life: f32 = 0.0
+    pub word: Word = .Points
+    pub n: u32 = 0
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub z: f32 = 0.0
+}
+
+@repr(C) @derive(Copy)
+pub struct Ripple { pub life: f32 = 0.0, pub x: f32 = 0.0, pub y: f32 = 0.0, pub z: f32 = 0.0, pub r: f32 = 0.0 }
+
+@repr(C)
+pub struct Fx {
+    pub sparks: [Spark; 160] = [Spark {}; 160]
+    pub next_spark: u64 = 0
+    pub pops: [Pop; 12] = [Pop {}; 12]
+    pub next_pop: u64 = 0
+    pub ripples: [Ripple; 8] = [Ripple {}; 8]
+    pub next_ripple: u64 = 0
+    pub shake: f32 = 0.0
+    /// Depth of the bright ring that runs down the shaft after a smash.
+    pub pulse: f32 = 9999.0
+    /// Seconds left of the cracked-glass mark where a ball got past.
+    pub crack: f32 = 0.0
+    pub crack_x: f32 = 0.0
+    pub crack_y: f32 = 0.0
+    /// Seconds left of the multiplier's bump.
+    pub bump: f32 = 0.0
+    pub sway_x: f32 = 0.0
+    pub sway_y: f32 = 0.0
+    pub rng: u32 = 12345
+    pub calm: bool = false
+}
+
+@overflow(wrap)
+fn Fx.spread(mut f: Fx) -> f32 {
+    let r = f.rng
+    r ^= r << 13
+    r ^= r >> 17
+    r ^= r << 5
+    f.rng = r
+    ((r >> 8) % 2001).to_f32() / 1000.0 - 1.0
+}
+
+fn Fx.spark(mut f: Fx, s: Spark) {
+    f.sparks[f.next_spark] = s
+    f.next_spark = (f.next_spark + 1) % SPARKS
+}
+
+fn Fx.burst(mut f: Fx, x: f32, y: f32, z: f32, count: u32, speed: f32) {
+    let n = if f.calm { count / 3 } else { count }
+    for _ in 0..n {
+        let life = 0.35 + 0.25 * std.f32.abs(f.spread())
+        let vx = f.spread() * speed
+        let vy = f.spread() * speed
+        let vz = f.spread() * speed - speed * 0.5
+        f.spark(Spark { life, max: life, x, y, z, vx, vy, vz })
+    }
+}
+
+fn Fx.pop(mut f: Fx, word: Word, n: u32, x: f32, y: f32, z: f32) {
+    f.pops[f.next_pop] = Pop { life: 0.8, word, n, x, y, z }
+    f.next_pop = (f.next_pop + 1) % 12
+}
+
+fn Fx.ripple(mut f: Fx, x: f32, y: f32, z: f32, r: f32) {
+    f.ripples[f.next_ripple] = Ripple { life: 0.35, x, y, z, r }
+    f.next_ripple = (f.next_ripple + 1) % 8
+}
+
+fn Fx.jolt(mut f: Fx, amount: f32) { if !f.calm { f.shake = std.f32.max(f.shake, amount) } }
+
+/// Reacts to this tick's events and moves everything on by one tick.
+pub fn Fx.tick(mut f: Fx, s: backwall.sim.Sim) {
+    for n in 0..s.event_count { f.react(s.events[n]) }
+    let dt = backwall.sim.DT
+    for p in mut f.sparks {
+        if p.life <= 0.0 { continue }
+        p.life -= dt
+        p.x += p.vx * dt
+        p.y += p.vy * dt
+        p.z += p.vz * dt
+        if p.size == 0.0 { p.vy += 260.0 * dt }
+    }
+    for p in mut f.pops {
+        if p.life > 0.0 {
+            p.life -= dt
+            p.y -= 22.0 * dt
+        }
+    }
+    for r in mut f.ripples { if r.life > 0.0 { r.life -= dt } }
+    f.shake = std.f32.max(f.shake - 16.0 * dt, 0.0)
+    f.crack = std.f32.max(f.crack - dt, 0.0)
+    f.bump = std.f32.max(f.bump - dt, 0.0)
+    if f.pulse < 2000.0 { f.pulse += 1400.0 * dt }
+    let lean: f32 = if f.calm { 0.0 } else { 0.24 }
+    f.sway_x += (s.pad.x * lean - f.sway_x) * 0.06
+    f.sway_y += (s.pad.y * lean - f.sway_y) * 0.06
+    for b in s.balls {
+        if b.on && b.hot > 0 && b.z > 0.0 && s.freeze == 0 {
+            f.spark(Spark { life: 0.16, max: 0.16, x: b.x, y: b.y, z: b.z + 4.0, size: 8.0 })
+        }
+    }
+}
+
+fn Fx.react(mut f: Fx, e: backwall.sim.Event) {
+    match e.what {
+        .Smash => {
+            f.burst(e.x, e.y, 6.0, 14, 260.0)
+            f.ripple(e.x, e.y, 0.0, 70.0)
+            f.pop(if e.n >= 100 { .Perfect } else { .Smash }, e.n % 100, e.x, e.y - 30.0, 0.0)
+            f.jolt(2.2)
+            f.bump = 0.3
+            if !f.calm { f.pulse = 0.0 }
+        }
+        .Return => { f.ripple(e.x, e.y, 0.0, 34.0) }
+        .Early => {
+            f.ripple(e.x, e.y, 0.0, 34.0)
+            f.pop(.Early, 0, e.x, e.y - 30.0, 0.0)
+        }
+        .Wall => { if e.n == 1 { f.ripple(e.x, e.y, e.z, 40.0) } else { f.burst(e.x, e.y, e.z, 3, 90.0) } }
+        .Miss => {
+            f.crack = 0.9
+            f.crack_x = e.x
+            f.crack_y = e.y
+        }
+        .LifeLost | .Over => { f.jolt(4.0) }
+        .Crack | .Clank => { f.burst(e.x, e.y, e.z - 24.0, 5, 150.0) }
+        .Break => { f.burst(e.x, e.y, e.z, 12, 230.0) }
+        .Boom => {
+            f.burst(e.x, e.y, e.z, 22, 420.0)
+            f.ripple(e.x, e.y, e.z, 110.0)
+            f.jolt(2.6)
+        }
+        .CoreHit => {
+            f.burst(e.x, e.y, e.z - 20.0, 16, 300.0)
+            f.ripple(e.x, e.y, e.z - 20.0, 80.0)
+            f.jolt(2.0)
+        }
+        .Breach => {
+            f.burst(e.x, e.y, e.z, 60, 620.0)
+            f.ripple(e.x, e.y, e.z, 260.0)
+            f.jolt(5.0)
+        }
+        .Jam => {
+            f.burst(e.x, e.y, 0.0, 12, 200.0)
+            f.pop(.Jammed, 0, e.x, e.y - 30.0, 0.0)
+            f.jolt(3.0)
+        }
+        .Deflect => {
+            f.ripple(e.x, e.y, 0.0, 50.0)
+            f.pop(.Deflect, 0, e.x, e.y - 30.0, 0.0)
+        }
+        .Net => {
+            f.ripple(e.x, e.y, 0.0, 120.0)
+            f.pop(.Saved, 0, e.x * 0.8, e.y * 0.6, 0.0)
+        }
+        .Gift => {
+            f.ripple(e.x, e.y, 0.0, 60.0)
+            f.pop(.Gift, e.n, e.x, e.y - 26.0, 0.0)
+        }
+        .Perk => {
+            f.ripple(e.x, e.y, 0.0, 120.0)
+            f.pop(.Perk, e.n, 0.0, 0.0, 0.0)
+        }
+        .Shard => { f.burst(e.x, e.y, 0.0, 4, 160.0) }
+        .Score => { if e.n >= 40 { f.pop(.Points, e.n, e.x, e.y, e.z) } }
+        _ => {}
+    }
+}

@@ -1,0 +1,9 @@
+{
+  "name": "backwall",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tools/build-wasm.sh && node tools/pack.mjs",
+    "test": "node --test"
+  }
+}

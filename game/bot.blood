@@ -1,0 +1,41 @@
+/// The demo player. It runs the attract mode, and the tests use it to play whole games.
+namespace backwall.bot
+
+/// What a player of `skill` 0.0 (clumsy) to 1.0 (sharp) does this tick. Reads only the state.
+pub fn decide(s: backwall.sim.Sim, skill: f32) -> backwall.sim.Input {
+    let i = backwall.sim.Input { pointing: true, px: s.pad.x, py: s.pad.y }
+    if s.phase == .Serve {
+        i.swing = s.t > 0.9
+        i.px = 0.0
+        i.py = 0.0
+        return i
+    }
+    let (hw, hh) = s.paddle_size()
+    // Watch the ball that lands first.
+    let (tx, ty, secs) = s.incoming()
+    if secs < 100.0 {
+        let aim_x = (s.core.x - tx) / backwall.sim.DEPTH / 0.42
+        let aim_y = (s.core.y - ty) / backwall.sim.DEPTH / 0.25
+        if s.returns % 3 == 2 {
+            aim_x = std.f32.sin(s.returns.to_f32() * 2.4)
+            aim_y = std.f32.cos(s.returns.to_f32() * 1.7)
+        }
+        let slip = (1.0 - skill) * std.f32.sin(s.returns.to_f32() * 5.3 + s.time * 0.8)
+        tx += slip * 52.0 - std.f32.clamp(aim_x, -0.6, 0.6) * hw
+        ty += slip * 30.0 - std.f32.clamp(aim_y, -0.6, 0.6) * hh
+        i.swing = secs < 0.07 && skill > 0.5 && s.returns % 4 != 1
+    } else {
+        let soon: f32 = 9999.0
+        for p in s.pickups {
+            if p.on && p.z > -10.0 && p.z < soon {
+                soon = p.z
+                tx = p.x
+                ty = p.y
+            }
+        }
+    }
+    let reach = 2.0 + 7.0 * skill
+    i.px = s.pad.x + std.f32.clamp(tx - s.pad.x, 0.0 - reach, reach)
+    i.py = s.pad.y + std.f32.clamp(ty - s.pad.y, 0.0 - reach, reach)
+    i
+}

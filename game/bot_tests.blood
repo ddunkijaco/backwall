@@ -1,0 +1,52 @@
+namespace backwall.bot_tests
+
+/// Plays a run with the demo player and returns the finished state.
+fn played(seed: u32, skill: f32, secs: u64) -> backwall.sim.Sim {
+    let s = backwall.sim.Sim.new(seed)
+    for _ in 0..secs * 120 {
+        let i = backwall.bot.decide(s, skill)
+        s.step(i)
+        if s.phase == .Over { break }
+    }
+    s
+}
+
+test "a good player gets several floors down" {
+    for seed in 1u32..7 {
+        let s = played(seed * 101, 1.0, 300)
+        assert s.floor >= 4
+        assert s.score > 1000
+    }
+}
+
+test "a clumsy player finishes a run" {
+    for seed in 1u32..7 {
+        let s = played(seed * 101, 0.0, 600)
+        assert s.phase == .Over
+    }
+}
+
+test "long runs keep every ball inside the court" {
+    for seed in 1u32..5 {
+        let s = backwall.sim.Sim.new(seed * 13)
+        let flying: u32 = 0
+        for _ in 0..24000 {
+            let i = backwall.bot.decide(s, 0.9)
+            s.step(i)
+            for b in s.balls {
+                if b.on && b.z > 0.0 {
+                    flying += 1
+                    assert std.f32.abs(b.x) < 161.0 && std.f32.abs(b.y) < 91.0 && b.z < 521.0
+                }
+            }
+            if s.phase == .Over { s = backwall.sim.Sim.new(seed * 13 + 1) }
+        }
+        assert flying > 10000
+    }
+}
+
+test "the same seed and inputs replay exactly" {
+    let a = played(77, 0.7, 60)
+    let b = played(77, 0.7, 60)
+    assert a.score == b.score && a.floor == b.floor && a.time == b.time
+}

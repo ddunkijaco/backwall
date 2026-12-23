@@ -1,0 +1,205 @@
+/// The whole cartridge: which screen is up, the clock, the input latch and the sound queue.
+namespace backwall.app
+
+@repr(C, u32) @derive(Copy, Eq)
+pub enum Mode { Boot, Title, Play, Paused, Over }
+
+/// How the two views reach the player. `Flat` draws one view from between the eyes.
+@repr(C, u32) @derive(Copy, Eq)
+pub enum Stereo { Flat, Anaglyph, SideBySide, CrossEyed }
+
+const BOOT_SECS: f32 = 1.7
+const EYE: f32 = 12.0
+
+@repr(C)
+pub struct App {
+    pub mode: Mode = .Boot
+    pub stereo: Stereo = .Flat
+    pub device: backwall.view.Device = .Keys
+    pub t: f32 = 0.0
+    pub clock: f32 = 0.0
+    /// Time not yet simulated.
+    pub owed: f32 = 0.0
+    pub seed: u32 = 1
+    pub best: u32 = 0
+    pub record: bool = false
+    pub input_ax: f32 = 0.0
+    pub input_ay: f32 = 0.0
+    pub input_px: f32 = 0.0
+    pub input_py: f32 = 0.0
+    pub input_pointing: bool = false
+    pub swing: bool = false
+    pub sounds: [u32; 64] = [0; 64]
+    pub sound_count: u64 = 0
+    pub sim: backwall.sim.Sim = backwall.sim.Sim.new(1)
+    pub fx: backwall.fx.Fx = backwall.fx.Fx {}
+}
+
+pub fn App.new(seed: u32) -> App {
+    App { seed, sim: backwall.sim.Sim.new(seed) }
+}
+
+@overflow(wrap)
+fn App.fresh_run(mut a: App) {
+    // Each run gets its own seed, so a second go is a different shaft.
+    a.seed = a.seed * 1664525 + 1013904223 + (a.clock * 1000.0).to_u32()
+    a.sim = backwall.sim.Sim.new(a.seed)
+    let calm = a.fx.calm
+    a.fx = backwall.fx.Fx { calm }
+    a.swing = false
+}
+
+pub fn App.enter(mut a: App, mode: Mode) {
+    a.mode = mode
+    a.t = 0.0
+}
+
+/// The one button: starts, serves, swings, resumes, retries.
+pub fn App.press(mut a: App) {
+    match a.mode {
+        .Boot => { a.enter(.Title) }
+        .Title => {
+            a.fresh_run()
+            a.record = false
+            a.enter(.Play)
+        }
+        .Play => { a.swing = true }
+        .Paused => { a.enter(.Play) }
+        .Over => {
+            if a.sim.t > 0.7 {
+                a.fresh_run()
+                a.record = false
+                a.enter(.Play)
+            }
+        }
+    }
+}
+
+pub fn App.pause(mut a: App) { if a.mode == .Play { a.enter(.Paused) } }
+
+fn App.queue_sound(mut a: App, code: u32) {
+    if code == 0 || a.sound_count >= 64 { return }
+    a.sounds[a.sound_count] = code
+    a.sound_count += 1
+}
+
+/// Runs as many fixed ticks as `ms` of real time holds, so the game plays the same at any
+/// refresh rate. Long gaps are dropped, not caught up.
+pub fn App.advance(mut a: App, ms: f32) {
+    let dt = std.f32.clamp(ms * 0.001, 0.0, 0.1)
+    a.t += dt
+    a.clock += dt
+    a.owed += dt
+    while a.owed >= backwall.sim.DT {
+        a.owed -= backwall.sim.DT
+        a.tick()
+    }
+    if a.mode == .Boot && a.t > BOOT_SECS { a.enter(.Title) }
+}
+
+fn App.tick(mut a: App) {
+    match a.mode {
+        .Boot | .Paused => { return }
+        .Title => {
+            let i = backwall.bot.decide(a.sim, 0.92)
+            a.sim.step(i)
+            if a.sim.phase == .Over { a.fresh_run() }
+        }
+        .Play | .Over => {
+            let i = backwall.sim.Input {
+                ax: a.input_ax
+                ay: a.input_ay
+                px: a.input_px
+                py: a.input_py
+                pointing: a.input_pointing
+                swing: a.swing && a.mode == .Play
+            }
+            a.swing = false
+            a.sim.step(i)
+            for n in 0..a.sim.event_count {
+                let code = backwall.synth.code_for(a.sim.events[n])
+                a.queue_sound(code)
+            }
+        }
+    }
+    a.fx.tick(a.sim)
+    if a.mode == .Play && a.sim.phase == .Over {
+        a.record = a.sim.score > a.best
+        a.best = std.num.max(a.best, a.sim.score)
+        a.enter(.Over)
+    }
+}
+
+/// How hard the music should push: 0 is off, 1 is the title, then higher with the multiplier.
+pub fn App.music(a: App) -> u32 {
+    match a.mode {
+        .Boot | .Paused => 0
+        .Title => 1
+        .Over => 1
+        .Play => if a.sim.phase == .Fall { 5 } else if a.sim.mult >= 6 { 4 } else if a.sim.mult >= 3 { 3 } else { 2 }
+    }
+}
+
+fn App.draw_eye(a: App, mut px: [u8], eye: f32) {
+    backwall.gfx.clear(mut px)
+    let cam = backwall.view.camera(a.fx, a.clock, eye)
+    if a.mode == .Boot {
+        backwall.view.boot(mut px, cam, a.t)
+        return
+    }
+    backwall.view.court(mut px, cam, a.sim, a.fx)
+    // Words keep still while the court shakes.
+    let steady = backwall.gfx.Cam { eye }
+    match a.mode {
+        .Title => { backwall.view.title(mut px, steady, a.clock, a.best, a.device, a.fx.calm) }
+        .Over => { backwall.view.over(mut px, steady, a.sim, a.best, a.record, a.device) }
+        _ => {
+            backwall.view.readouts(mut px, steady, a.sim, a.fx, a.best)
+            backwall.view.coaching(mut px, steady, a.sim, a.device)
+            if a.mode == .Paused { backwall.view.paused(mut px, steady, a.device) }
+        }
+    }
+}
+
+/// The four reds, as canvas bytes (0xAABBGGRR).
+const REDS: [u32; 4] = [0xff000000, 0xff0a0054, 0xff1000a6, 0xff1c10ff]
+/// The same four levels for the right eye behind a cyan filter.
+const CYANS: [u32; 4] = [0xff000000, 0xff484800, 0xff8c8c00, 0xffd8d800]
+/// Red channel only, for the left eye of an anaglyph.
+const LEFTS: [u32; 4] = [0xff000000, 0xff000054, 0xff0000a6, 0xff0000ff]
+
+pub fn App.width(a: App) -> u32 { if a.stereo is .SideBySide | .CrossEyed { 768 } else { 384 } }
+
+/// Draws the frame into `out` as canvas pixels. `left` and `right` are the two eyes' pictures.
+pub fn App.draw(a: App, mut left: [u8], mut right: [u8], mut out: [u32]) {
+    match a.stereo {
+        .Flat => {
+            a.draw_eye(mut left, 0.0)
+            for i in 0..backwall.gfx.PIXELS { out[i] = REDS[left[i].to_u64()] }
+        }
+        .Anaglyph => {
+            a.draw_eye(mut left, 0.0 - EYE)
+            a.draw_eye(mut right, EYE)
+            for i in 0..backwall.gfx.PIXELS { out[i] = LEFTS[left[i].to_u64()] | CYANS[right[i].to_u64()] }
+        }
+        .SideBySide => {
+            a.draw_eye(mut left, 0.0 - EYE)
+            a.draw_eye(mut right, EYE)
+            pair(left, right, mut out)
+        }
+        .CrossEyed => {
+            a.draw_eye(mut left, 0.0 - EYE)
+            a.draw_eye(mut right, EYE)
+            pair(right, left, mut out)
+        }
+    }
+}
+
+fn pair(first: [u8], second: [u8], mut out: [u32]) {
+    for y in 0..224u64 {
+        for x in 0..384u64 {
+            out[y * 768 + x] = REDS[first[y * 384 + x].to_u64()]
+            out[y * 768 + 384 + x] = REDS[second[y * 384 + x].to_u64()]
+        }
+    }
+}

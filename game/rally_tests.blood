@@ -1,0 +1,182 @@
+namespace backwall.rally_tests
+
+/// A rally with nothing to hit: no bricks, no core, one ball flying where the test puts it.
+pub fn empty_court() -> backwall.sim.Sim {
+    let s = backwall.sim.Sim.new(7)
+    s.cells = [0; 140]
+    s.core.hp = 0
+    s.guards = 0
+    s.phase = .Rally
+    s.balls[0] = backwall.sim.Ball { on: true, z: 100.0, dir: -1.0 }
+    s
+}
+
+pub fn run(mut s: backwall.sim.Sim, ticks: u64) {
+    for _ in 0..ticks { s.step(backwall.sim.Input {}) }
+}
+
+/// Steps until the first ball turns round or `ticks` run out. True if it turned.
+pub fn until_returned(mut s: backwall.sim.Sim, ticks: u64) -> bool {
+    for _ in 0..ticks {
+        s.step(backwall.sim.Input {})
+        if s.balls[0].dir > 0.0 { return true }
+    }
+    false
+}
+
+/// Presses swing when the ball is `at` units from the paddle, then lets it arrive.
+fn swing_at(mut s: backwall.sim.Sim, at: f32) {
+    while s.balls[0].z > at { s.step(backwall.sim.Input {}) }
+    s.step(backwall.sim.Input { swing: true })
+    let _ = until_returned(mut s, 200)
+}
+
+test "a paddle in the way returns the ball" {
+    let s = empty_court()
+    assert until_returned(mut s, 120)
+    assert s.lives == 3
+}
+
+test "hitting off centre aims the ball toward that side" {
+    let s = empty_court()
+    s.balls[0].x = 20.0
+    assert until_returned(mut s, 120)
+    assert s.balls[0].mx > 0.1
+    let t = empty_court()
+    t.balls[0].y = -12.0
+    assert until_returned(mut t, 120)
+    assert t.balls[0].my < -0.05
+}
+
+test "a ball stays inside the court walls" {
+    let s = empty_court()
+    s.balls[0].mx = 0.7
+    s.balls[0].my = 0.4
+    s.balls[0].dir = 1.0
+    for _ in 0..60 {
+        run(mut s, 1)
+        assert std.f32.abs(s.balls[0].x) <= 160.0
+        assert std.f32.abs(s.balls[0].y) <= 90.0
+        assert s.balls[0].z <= 520.0
+    }
+}
+
+test "a missed ball costs one life and serves again" {
+    let s = empty_court()
+    s.balls[0].x = 120.0
+    run(mut s, 120)
+    assert s.lives == 2
+    assert s.phase == .Serve
+    assert s.balls[0].on && s.balls[0].held
+}
+
+test "losing one of two balls costs nothing" {
+    let s = empty_court()
+    s.balls[0].x = 120.0
+    s.balls[1] = backwall.sim.Ball { on: true, z: 400.0, dir: 1.0 }
+    run(mut s, 80)
+    assert !s.balls[0].on
+    assert s.balls[1].on
+    assert s.lives == 3
+    assert s.phase == .Rally
+}
+
+test "missing with the last ball ends the run" {
+    let s = empty_court()
+    s.lives = 1
+    s.balls[0].x = 120.0
+    run(mut s, 120)
+    assert s.lives == 0
+    assert s.phase == .Over
+}
+
+test "a new run starts clean after game over" {
+    let s = empty_court()
+    s.score = 900
+    s.floor = 6
+    s = backwall.sim.Sim.new(8)
+    assert s.score == 0 && s.floor == 1 && s.lives == 3 && s.phase == .Serve
+}
+
+test "a swing just before contact smashes and raises the multiplier" {
+    let s = empty_court()
+    swing_at(mut s, 30.0)
+    assert s.mult == 2
+    assert s.balls[0].hot > 0
+}
+
+test "a swing far too early is an ordinary return that costs a step of multiplier" {
+    let s = empty_court()
+    s.mult = 4
+    swing_at(mut s, 95.0)
+    assert s.balls[0].dir > 0.0
+    assert s.balls[0].hot == 0
+    assert s.mult == 3
+}
+
+test "a swing a moment late still counts" {
+    let s = empty_court()
+    assert until_returned(mut s, 120)
+    assert s.mult == 1
+    run(mut s, 3)
+    s.step(backwall.sim.Input { swing: true })
+    assert s.mult == 2
+    assert s.balls[0].hot > 0
+}
+
+test "no swing leaves the multiplier alone and a miss resets it" {
+    let s = empty_court()
+    s.mult = 5
+    assert until_returned(mut s, 120)
+    assert s.mult == 5
+    let t = empty_court()
+    t.mult = 5
+    t.balls[0].x = 120.0
+    run(mut t, 120)
+    assert t.mult == 1
+}
+
+test "a held serve launches on a swing" {
+    let s = backwall.sim.Sim.new(3)
+    run(mut s, 60)
+    assert s.balls[0].held
+    s.step(backwall.sim.Input { swing: true })
+    run(mut s, 10)
+    assert s.phase == .Rally
+    assert s.balls[0].z > 10.0 && s.balls[0].dir > 0.0
+}
+
+test "the paddle follows a pointer quickly and keys at a steady pace" {
+    let s = empty_court()
+    s.balls[0].on = false
+    s.balls[1] = backwall.sim.Ball { on: true, z: 500.0, dir: 1.0 }
+    for _ in 0..12 { s.step(backwall.sim.Input { pointing: true, px: 80.0, py: -40.0 }) }
+    assert std.f32.abs(s.pad.x - 80.0) < 1.0
+    assert std.f32.abs(s.pad.y + 40.0) < 1.0
+    let t = empty_court()
+    for _ in 0..30 { t.step(backwall.sim.Input { ax: 1.0 }) }
+    assert t.pad.x > 70.0 && t.pad.x < 150.0
+}
+
+test "past x3 only a well timed smash raises the multiplier" {
+    let good = empty_court()
+    good.mult = 5
+    swing_at(mut good, 58.0)
+    assert good.balls[0].hot > 0
+    assert good.mult == 5
+    let perfect = empty_court()
+    perfect.mult = 5
+    swing_at(mut perfect, 16.0)
+    assert perfect.mult == 6
+}
+
+test "a flat return from the edge leans back toward the middle" {
+    let s = empty_court()
+    s.pad.x = 130.0
+    s.pad.y = 78.0
+    s.balls[0].x = 130.0
+    s.balls[0].y = 78.0
+    assert until_returned(mut s, 120)
+    assert s.balls[0].mx < -0.05
+    assert s.balls[0].my < -0.04
+}

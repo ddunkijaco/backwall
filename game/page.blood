@@ -1,0 +1,125 @@
+/// What the web page can call. The page owns the memory and passes it in on every call.
+namespace backwall.page
+
+@export("bw_app_size")
+pub fn bw_app_size() -> u32 { std.mem.size_of<backwall.app.App>().to_u32() }
+
+@export("bw_init")
+pub fn bw_init(mut apps: [backwall.app.App], seed: u32, best: u32) {
+    apps[0] = backwall.app.App.new(seed)
+    apps[0].best = best
+}
+
+/// `stereo`: 0 flat, 1 red/cyan glasses, 2 side by side, 3 cross-eyed. `device`: 0 keys, 1 touch, 2 gamepad.
+@export("bw_options")
+pub fn bw_options(mut apps: [backwall.app.App], stereo: u32, device: u32, calm: u32) {
+    apps[0].stereo = match stereo {
+        1 => .Anaglyph
+        2 => .SideBySide
+        3 => .CrossEyed
+        _ => .Flat
+    }
+    apps[0].device = match device {
+        1 => .Touch
+        2 => .Pad
+        _ => .Keys
+    }
+    apps[0].fx.calm = calm != 0
+}
+
+/// Held directions (-1 to 1) and, when `pointing`, where the paddle should go in court units.
+@export("bw_steer")
+pub fn bw_steer(mut apps: [backwall.app.App], ax: f32, ay: f32, pointing: u32, px: f32, py: f32) {
+    apps[0].input_ax = std.f32.clamp(ax, -1.0, 1.0)
+    apps[0].input_ay = std.f32.clamp(ay, -1.0, 1.0)
+    apps[0].input_pointing = pointing != 0
+    apps[0].input_px = px
+    apps[0].input_py = py
+}
+
+@export("bw_press")
+pub fn bw_press(mut apps: [backwall.app.App]) { apps[0].press() }
+
+@export("bw_pause")
+pub fn bw_pause(mut apps: [backwall.app.App]) { apps[0].pause() }
+
+/// Runs `ms` of real time and draws one frame. Returns the frame's width in pixels.
+@export("bw_frame")
+pub fn bw_frame(mut apps: [backwall.app.App], mut left: [u8], mut right: [u8], mut out: [u32], ms: f32) -> u32 {
+    apps[0].advance(ms)
+    apps[0].draw(mut left, mut right, mut out)
+    apps[0].width()
+}
+
+/// The next sound to play, or 0 when there are no more this frame.
+@export("bw_next_sound")
+pub fn bw_next_sound(mut apps: [backwall.app.App]) -> u32 {
+    let n = apps[0].sound_count
+    if n == 0 { return 0 }
+    let code = apps[0].sounds[0]
+    for i in 1..n { apps[0].sounds[i - 1] = apps[0].sounds[i] }
+    apps[0].sound_count = n - 1
+    code
+}
+
+/// Reads one number: 0 mode, 1 score, 2 best, 3 floor, 4 lives, 5 music level, 6 paddle x, 7 paddle y,
+/// 8 multiplier, 9 smashes. 10 and 11 are where the next ball will land and 12 is how many
+/// milliseconds away it is (99999 if none is coming); 13 is the phase of the run. The browser test
+/// plays with these. Positions are offset by 1000.
+@export("bw_read")
+pub fn bw_read(apps: [backwall.app.App], what: u32) -> u32 {
+    let a: view backwall.app.App = apps[0]
+    match what {
+        0 => match a.mode {
+            .Boot => 0
+            .Title => 1
+            .Play => 2
+            .Paused => 3
+            .Over => 4
+        }
+        1 => a.sim.score
+        2 => a.best
+        3 => a.sim.floor
+        4 => a.sim.lives
+        5 => a.music()
+        6 => (a.sim.pad.x + 1000.0).to_u32()
+        7 => (a.sim.pad.y + 1000.0).to_u32()
+        8 => a.sim.mult
+        9 => a.sim.smashes
+        10 => (a.sim.incoming().0 + 1000.0).to_u32()
+        11 => (a.sim.incoming().1 + 1000.0).to_u32()
+        12 => (std.f32.min(a.sim.incoming().2, 99.999) * 1000.0).to_u32()
+        13 => match a.sim.phase {
+            .Serve => 0
+            .Rally => 1
+            .Breach => 2
+            .Fall => 3
+            .Over => 4
+        }
+        _ => 0
+    }
+}
+
+// ---- sound: called from the audio thread, which has its own copy of the module ------------------
+
+@export("bw_synth_size")
+pub fn bw_synth_size() -> u32 { std.mem.size_of<backwall.synth.Synth>().to_u32() }
+
+@export("bw_synth_init")
+pub fn bw_synth_init(mut synths: [backwall.synth.Synth], rate: f32) { synths[0] = backwall.synth.Synth.new(rate) }
+
+/// Plays a code from `bw_next_sound`.
+@export("bw_synth_play")
+pub fn bw_synth_play(mut synths: [backwall.synth.Synth], code: u32) { synths[0].play(code) }
+
+/// `level` is `bw_read(5)`; `volume` is 0 to 1.
+@export("bw_synth_mix")
+pub fn bw_synth_mix(mut synths: [backwall.synth.Synth], level: u32, floor: u32, volume: f32) {
+    synths[0].music(level, std.num.max(floor, 1))
+    synths[0].volume = std.f32.clamp(volume, 0.0, 1.0)
+}
+
+@export("bw_synth_render")
+pub fn bw_synth_render(mut synths: [backwall.synth.Synth], mut left: [f32], mut right: [f32]) {
+    synths[0].render(mut left, mut right)
+}

@@ -1,0 +1,18 @@
+name = "backwall"
+main = "src/worker.js"
+compatibility_date = "2025-06-01"
+# `npm run build` must run first: src/worker.js imports the generated build/site.js, and Wrangler
+# bundles the two into one script.
+# No address is configured: set workers_dev = true or add a route to put it online.
+workers_dev = false
+preview_urls = false
+
+[observability]
+enabled = true
+head_sampling_rate = 1
+
+[observability.logs]
+enabled = true
+head_sampling_rate = 1
+persist = true
+invocation_logs = true
