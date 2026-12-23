@@ -51,3 +51,7 @@ keys, mouse, touch and a simulated gamepad. It needs Playwright.
 
 `src/worker.js` runs as a Cloudflare Worker: `npx wrangler@4.157.0 deploy` publishes `build/` under the
 name in `wrangler.toml`. This repo has no CI and doesn't publish https://ddunk.dev/.
+
+## License
+
+[MIT](LICENSE)

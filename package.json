@@ -1,6 +1,7 @@
 {
   "name": "backwall",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "build": "tools/build-wasm.sh && node tools/pack.mjs",
