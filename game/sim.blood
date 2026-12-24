@@ -25,6 +25,10 @@ const PERFECT_SECS: f32 = 0.055
 const EASY_MULT: u32 = 3
 /// A swing this soon after an ordinary return is upgraded to a smash.
 const LATE_SECS: f32 = 0.07
+/// The cue to swing lights this long before contact: about one human reaction time.
+const CUE_SECS: f32 = 0.26
+/// Clockwork slows a ball coming home over this much of the shaft.
+const CLOCKWORK_Z: f32 = 140.0
 const JAM_SECS: f32 = 2.5
 pub const WIDE_SECS: f32 = 14.0
 pub const SLOW_SECS: f32 = 8.0
@@ -249,9 +253,17 @@ pub fn Sim.swing_window(s: Sim) -> f32 {
     base * (1.0 + 0.35 * s.has(.Reach).to_f32())
 }
 
+/// True while the marks and "NOW!" tell the player to swing.
+pub fn Sim.cue(s: Sim) -> bool { s.incoming().2 < std.f32.max(s.swing_window(), CUE_SECS) }
+
+/// How much of its speed a ball keeps on the last stretch home.
+fn Sim.clockwork(s: Sim) -> f32 { 1.0 - 0.18 * s.has(.Clockwork).to_f32() }
+
 /// Depth units per second for an ordinary ball.
 pub fn Sim.speed(s: Sim) -> f32 {
-    let floor = std.f32.min(510.0 + 32.0 * (s.floor - 1).to_f32(), 980.0)
+    let down = (s.floor - 1).to_f32()
+    // Quickly at first, then a little every floor for good, so even a perfect run gets harder.
+    let floor = std.f32.min(510.0 + 32.0 * down, 800.0 + 12.0 * down)
     // Keeps climbing, so a stalemate can't last.
     let rally = 1.0 + std.f32.min(0.014 * s.returns.to_f32(), 0.9)
     let v = floor * rally
@@ -400,7 +412,7 @@ fn lose_life(mut s: Sim) {
 fn fly(mut s: Sim, mut b: Ball, n: u64) {
     let v = s.speed()
     if b.hot > 0 { v *= 1.45 }
-    if b.dir < 0.0 && b.z < 140.0 && b.z > 0.0 { v *= 1.0 - 0.18 * s.has(.Clockwork).to_f32() }
+    if b.dir < 0.0 && b.z < CLOCKWORK_Z && b.z > 0.0 { v *= s.clockwork() }
     let left = v * DT
     while left > 0.0 && b.on {
         let ds = std.f32.min(left, 5.0)
@@ -628,7 +640,7 @@ fn hit_core(mut s: Sim, mut b: Ball) -> bool {
     b.dir = if dz <= 0.0 { -1.0 } else { 1.0 }
     b.mx = std.f32.clamp(b.mx + dx * 0.004, -0.6, 0.6)
     b.my = std.f32.clamp(b.my + dy * 0.004, -0.4, 0.4)
-    hurt_core(mut s, if hot { 2 } else { 1 }, b.x, b.y, b.z)
+    hurt_core(mut s, if hot { 2 + s.has(.Heavy) } else { 1 }, b.x, b.y, b.z)
     true
 }
 
@@ -778,7 +790,8 @@ fn fall_toward(mut s: Sim, n: u64) {
         return
     }
     let (hw, hh) = s.paddle_size()
-    if std.f32.abs(p.x - s.pad.x) < hw + 14.0 && std.f32.abs(p.y - s.pad.y) < hh + 14.0 {
+    // The final score is already on screen once the run is over.
+    if s.phase != .Over && std.f32.abs(p.x - s.pad.x) < hw + 14.0 && std.f32.abs(p.y - s.pad.y) < hh + 14.0 {
         s.pickups[n].on = false
         collect(mut s, p)
     } else if p.z < -40.0 {
@@ -1028,5 +1041,6 @@ pub fn Sim.incoming(s: Sim) -> (f32, f32, f32) {
             at = (x, y)
         }
     }
-    (at.0, at.1, soon / s.speed())
+    let slowed = std.f32.min(soon, CLOCKWORK_Z)
+    (at.0, at.1, (soon - slowed + slowed / s.clockwork()) / s.speed())
 }

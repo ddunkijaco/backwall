@@ -51,6 +51,8 @@ test "later floors are faster and their cores tougher" {
     let b = built(3, 9)
     assert b.speed() > a.speed() * 1.3
     assert b.core.hp > a.core.hp
+    // A strong player's run has to end somewhere.
+    assert built(3, 40).speed() > built(3, 20).speed() * 1.1
 }
 
 test "every fifth floor is a warden with guards" {

@@ -180,3 +180,44 @@ test "a flat return from the edge leans back toward the middle" {
     assert s.balls[0].mx < -0.05
     assert s.balls[0].my < -0.04
 }
+
+/// Whether pressing `react` ticks after the cue lights gives a smash.
+fn answers_cue(mut s: backwall.sim.Sim, react: u64) -> bool {
+    s.balls[0].z = 480.0
+    while !s.cue() { s.step(backwall.sim.Input {}) }
+    run(mut s, react)
+    s.step(backwall.sim.Input { swing: true })
+    let _ = until_returned(mut s, 200)
+    s.smashes == 1
+}
+
+test "a player who reacts to the cue in 160 to 300 ms gets the smash" {
+    for floor in [1u32, 3u32, 12u32] {
+        for react in 19u64..37 {
+            let s = empty_court()
+            s.floor = floor
+            assert answers_cue(mut s, react)
+        }
+    }
+}
+
+test "the time to landing allows for Clockwork slowing the ball" {
+    let s = empty_court()
+    s.perks[10] = 2
+    s.balls[0].z = 300.0
+    let told = s.incoming().2
+    let from = s.time
+    assert until_returned(mut s, 200)
+    assert std.f32.abs(s.time - from - told) < 0.02
+}
+
+test "a heavy ball smashes the core harder" {
+    for heavy in 0u32..4 {
+        let s = empty_court()
+        s.perks[1] = heavy
+        s.core = backwall.sim.Core { hp: 12, max: 12 }
+        s.balls[0] = backwall.sim.Ball { on: true, z: 440.0, dir: 1.0, hot: 2 }
+        run(mut s, 12)
+        assert s.core.hp == 10 - heavy
+    }
+}

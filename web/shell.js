@@ -205,7 +205,7 @@ function run(game, bytes) {
   }
   addEventListener('blur', rest);
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) { rest(); audio?.suspend(); } else if (audio) audio.resume().catch(() => {});
+    if (document.hidden) { rest(); audio?.suspend().catch(() => {}); } else if (audio) audio.resume().catch(() => {});
   });
   calm.addEventListener?.('change', applyOptions);
 
@@ -221,7 +221,7 @@ function run(game, bytes) {
       width = game.bw_frame(app, 1, left, PIXELS, right, PIXELS, out, PIXELS * 2, now - last);
     } catch (error) {
       console.error(error);
-      audio?.suspend();
+      audio?.suspend().catch(() => {});
       return fail('The game hit a fault and stopped. Your best score is safe.');
     }
     last = now;

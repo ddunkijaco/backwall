@@ -335,15 +335,14 @@ fn pickup(mut px: [u8], c: backwall.gfx.Cam, s: backwall.sim.Sim, p: backwall.si
 }
 
 /// Four corner marks that close on the spot where the ball will land and meet the paddle's size
-/// just as it arrives. Swing when they turn bright.
+/// just as it arrives. They turn bright one reaction time earlier.
 fn timing(mut px: [u8], c: backwall.gfx.Cam, s: backwall.sim.Sim) {
     let (tx, ty, secs) = s.incoming()
     // Deeper floors give less warning.
     if secs > std.f32.max(0.74 - 0.03 * s.floor.to_f32(), 0.36) { return }
     let (hw, hh) = s.paddle_size()
     let k = 1.0 + secs * 1.8
-    let live = secs < s.swing_window()
-    let shade: u8 = if live { BRIGHT } else { MID }
+    let shade: u8 = if s.cue() { BRIGHT } else { MID }
     let m = c.see(tx, ty, 0.0)
     let w = hw * k
     let h = hh * k
@@ -527,8 +526,7 @@ pub fn coaching(mut px: [u8], c: backwall.gfx.Cam, s: backwall.sim.Sim, d: Devic
         return
     }
     if s.phase == .Rally && s.floor == 1 && s.smashes < 2 {
-        let coming = s.balls[0].on && s.balls[0].dir < 0.0
-        if coming && s.balls[0].z / s.speed() < s.swing_window() {
+        if s.cue() {
             backwall.gfx.label(mut px, 192.0 + z, 176.0, "NOW!", 2, BRIGHT)
         } else {
             backwall.gfx.label(mut px, 192.0 + z, 180.0, "${swing_word(d)} AS THE BALL LANDS TO SMASH", 1, MID)

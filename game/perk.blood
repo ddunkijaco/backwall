@@ -46,7 +46,7 @@ pub fn Perk.name(p: Perk) -> view str {
 pub fn Perk.note(p: Perk) -> view str {
     match p {
         .Grip => "15% WIDER"
-        .Heavy => "PLOUGH +2"
+        .Heavy => "SMASH HITS HARDER"
         .Reach => "EASIER SMASH"
         .Twin => "2 BALLS A SERVE"
         .Steer => "PULL THE BALL"

@@ -44,8 +44,9 @@ npx wrangler@4.157.0 dev
 ```
 
 `build/` is not committed. The build is pinned to Blood 0.0.20, because Blood is pre-alpha and new
-versions can break old code. `tools/play.mjs` plays full runs in Chromium with
-keys, mouse, touch and a simulated gamepad. It needs Playwright.
+versions can break old code. `tools/play.mjs` plays full runs with keys, mouse,
+touch and a simulated gamepad, in Chromium or, with `BROWSER=firefox` or `BROWSER=webkit`, in those. It
+needs Playwright.
 
 ## Deploy
 

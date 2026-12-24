@@ -1,28 +1,45 @@
-// Plays the built site in real Chromium: a full run on desktop keys, desktop mouse, and phone touch
+// Plays the built site in a real browser: a full run on desktop keys, desktop mouse, and phone touch
 // in both orientations. Needs Playwright (not a dependency of this repo) and a running server:
 //   npx wrangler dev --port 8799 &  node tools/play.mjs http://127.0.0.1:8799/ OUT_DIR
-// Set PLAYWRIGHT to the module's path if it isn't installed here.
+// Set PLAYWRIGHT to the module's path if it isn't installed here, BROWSER to firefox or webkit
+// (default chromium), and ONLY to a comma-separated list of the runs below.
 import { mkdirSync } from 'node:fs';
 import assert from 'node:assert/strict';
 
-const { chromium } = await import(process.env.PLAYWRIGHT ?? 'playwright').then((m) => m.default ?? m);
+const playwright = await import(process.env.PLAYWRIGHT ?? 'playwright').then((m) => m.default ?? m);
+const engine = process.env.BROWSER ?? 'chromium';
 const [url = 'http://127.0.0.1:8799/', out = 'dist/play'] = process.argv.slice(2);
 mkdirSync(out, { recursive: true });
 const [MODE, SCORE, BEST, FLOOR, LIVES] = [0, 1, 2, 3, 4], PAUSED = 3;
-const browser = await chromium.launch({ args: ['--autoplay-policy=user-gesture-required'] });
+const browser = await playwright[engine].launch({
+  args: engine === 'chromium' ? ['--autoplay-policy=user-gesture-required'] : [],
+  firefoxUserPrefs: { 'media.autoplay.default': 1, 'media.autoplay.blocking_policy': 0 },
+});
+
+// Firefox sometimes says this as it shuts the audio thread of a page being left. During play it would be a fault.
+const notTeardown = (text) => !/Script terminated by timeout/.test(text);
 
 async function open(name, options) {
   const context = await browser.newContext(options);
   const page = await context.newPage();
   const problems = [];
-  page.on('console', (m) => { if (m.type() === 'error' || m.type() === 'warning') problems.push(m.text()); });
+  let shooting = false;
+  page.on('console', (m) => {
+    // Playwright adds a style tag for each WebKit screenshot, and the page's CSP rightly refuses it.
+    if (shooting && /^Refused to apply a stylesheet/.test(m.text())) return;
+    if (m.type() === 'error' || m.type() === 'warning') problems.push(m.text());
+  });
   page.on('pageerror', (e) => problems.push(e.message));
   page.on('requestfailed', (r) => problems.push('failed ' + r.url()));
   page.on('request', (r) => { if (/^https?:/.test(r.url()) && new URL(r.url()).origin !== new URL(url).origin) problems.push('third party ' + r.url()); });
   await page.goto(url);
   await page.waitForFunction(() => globalThis.backwall?.read(0) === 1, null, { timeout: 15000 });
   const read = (n) => page.evaluate((k) => backwall.read(k), n);
-  const shot = (tag) => page.screenshot({ path: `${out}/${name}-${tag}.png` });
+  const shot = async (tag) => {
+    shooting = true;
+    await page.screenshot({ path: `${out}/${name}-${tag}.png` });
+    shooting = false;
+  };
   return { page, read, shot, problems, name };
 }
 
@@ -98,15 +115,16 @@ async function wholeRun(session, how, begin) {
   await page.waitForFunction(() => backwall.read(0) === 2);
   assert.equal(await read(SCORE), 0);
   assert.equal(await read(LIVES), 3);
+  assert.deepEqual(problems, []);
   await page.reload();
   await page.waitForFunction(() => globalThis.backwall?.read(0) === 1);
   assert.equal(await read(BEST), final, 'best score survives a reload');
-  assert.deepEqual(problems, []);
+  assert.deepEqual(problems.filter(notTeardown), []);
   console.log(name, 'ok', JSON.stringify({ ...reached, final, early, rate }));
 }
 
 const desktop = { viewport: { width: 1280, height: 800 } };
-const phone = { viewport: { width: 390, height: 780 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true };
+const phone = { viewport: { width: 390, height: 780 }, deviceScaleFactor: 3, hasTouch: true, ...(engine !== 'firefox' && { isMobile: true }) }; // Firefox can't pose as a phone
 const only = process.env.ONLY?.split(',');
 const runs = {
   async keys() { const s = await open('keys', desktop); await wholeRun(s, 'keys', () => s.page.keyboard.press('Space')); },
@@ -204,6 +222,32 @@ const runs = {
     assert.ok(score > 0);
     assert.equal(await s.page.evaluate(() => Number(localStorage.getItem('backwall.best'))), score);
     console.log('hidden tab pauses and keeps the best score: ok');
+  },
+  async full() {
+    const s = await open('full', desktop);
+    await s.page.keyboard.press('Space');
+    await s.page.waitForFunction(() => backwall.read(0) === 2);
+    await s.page.keyboard.press('KeyF');
+    await s.page.waitForFunction(() => document.fullscreenElement);
+    await s.shot('on');
+    await s.page.locator('#full').click();
+    await s.page.waitForFunction(() => !document.fullscreenElement);
+    assert.equal(await s.read(MODE), 2, 'full screen does not interrupt the run');
+    assert.deepEqual(s.problems, []);
+    console.log('full screen on and off: ok');
+  },
+  async away() {
+    const s = await open('away', desktop);
+    await s.page.mouse.click(640, 300);
+    await s.page.waitForFunction(() => backwall.read(0) === 2);
+    await follow(s.page, 'mouse', 3);
+    await s.page.goto(new URL('/robots.txt', url).href);
+    await s.page.goBack();
+    await s.page.waitForFunction(() => globalThis.backwall?.read(0) >= 1);
+    await s.page.keyboard.press('Space');
+    await s.page.waitForFunction(() => backwall.read(0) === 2);
+    assert.deepEqual(s.problems.filter(notTeardown), []);
+    console.log('leaving the page and coming back: ok');
   },
   async broken() {
     const page = await browser.newPage();

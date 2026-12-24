@@ -73,3 +73,15 @@ test "game over keeps the best score and a press starts a different run" {
     assert a.mode == .Play && a.sim.score == 0 && a.best == 900
     assert a.seed != seed
 }
+
+test "a gift that lands after game over doesn't change the final score" {
+    let a = playing()
+    a.sim.lives = 1
+    a.sim.score = 900
+    a.sim.phase = .Rally
+    a.sim.balls[0] = backwall.sim.Ball { on: true, x: 140.0, z: 5.0, dir: -1.0 }
+    a.sim.pickups[0] = backwall.sim.Pickup { on: true, gift: .Wide, z: 150.0 }
+    frames(mut a, 200, 16.0)
+    assert a.mode == .Over
+    assert a.sim.score == 900 && a.best == 900
+}
